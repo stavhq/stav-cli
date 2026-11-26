@@ -1,0 +1,303 @@
+/**
+ * `stav launch <app>` (R-19): make or reuse a key for the app, ask once,
+ * then start the app pointed at Stav.
+ *
+ * Order matters: everything that can refuse runs before the question, and
+ * nothing changes (no key made, nothing stored) before the person says yes.
+ */
+
+import { spawn as nodeSpawn, type SpawnOptions } from 'node:child_process';
+import { accessSync, constants, statSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { adapterForApp, MODEL_RE, resolveApp, type Adapter, type LaunchPlan } from './adapters/index.js';
+import type { Config } from './config.js';
+import { StavError } from './errors.js';
+import type { Fetch } from './http.js';
+import { confirm, type Prompter } from './prompt.js';
+import { Stav, type PublicApp } from './stav.js';
+import { appKeyName, saveAppKey, type Store } from './store/index.js';
+import { compareVersions } from './version-compare.js';
+import { VERSION } from './version.js';
+import { chooseWorkspace } from './workspace.js';
+
+export interface LaunchOptions {
+  app: string;
+  model?: string;
+  workspace?: string;
+  yes?: boolean;
+  appArgs: string[];
+}
+
+export interface Deps {
+  cfg: Config;
+  fetchFn: Fetch;
+  store: Store;
+  prompter: Prompter;
+  env: NodeJS.ProcessEnv;
+  settings: Record<string, string>;
+  saveSetting(name: string, value: string): Promise<void>;
+  /** A valid access token, or null when not signed in. */
+  token(): Promise<string | null>;
+  /** Run the browser sign-in; resolves when signed in. */
+  signIn(): Promise<void>;
+  /** Find a program on PATH. */
+  which(program: string): string | null;
+  spawn(command: string, args: string[], options: SpawnOptions): Promise<number>;
+  log(line: string): void;
+  platform: NodeJS.Platform;
+  /** The folder the app starts in. */
+  cwd?: string;
+}
+
+export const INSTALL_HINT: Readonly<Record<string, string>> = {
+  claude: 'npm install -g @anthropic-ai/claude-code',
+  codex: 'npm install -g @openai/codex',
+};
+
+interface StoredKey {
+  id: string;
+  secret: string;
+}
+
+/** What the run will do, worked out before anything changes. */
+interface Plan {
+  adapter: Adapter;
+  slug: string;
+  model: string | null;
+  programPath: string;
+  key: { secret: string; source: 'env' | 'stored' } | { create: true; teamKey: boolean; name: string };
+  workspace?: { id: string; name: string };
+  /** Save the workspace as the default: only when the person picked it, never for a one-off --workspace. */
+  rememberWorkspace?: boolean;
+  /** Who the saved key belongs to on this machine. */
+  person?: string;
+  token?: string;
+}
+
+export async function planLaunch(opts: LaunchOptions, d: Deps): Promise<Plan> {
+  if (d.platform === 'win32') {
+    throw new StavError('The Stav CLI does not launch apps on Windows yet. Use WSL, or set the app up by hand: https://stav.ai/apps', 'unsupported_platform');
+  }
+  const slug = resolveApp(opts.app);
+  const adapter = adapterForApp(slug);
+  if (!adapter) throw new StavError(`The Stav CLI cannot launch "${opts.app}". Run stav apps to see the apps it can.`, 'unknown_app');
+
+  const stav = new Stav(d.cfg, d.fetchFn);
+  const app = await stav.app(slug);
+  checkLaunchable(app, adapter, slug);
+
+  const model = opts.model ?? app!.launch_recipe!.default_model ?? null;
+  if (model !== null && !MODEL_RE.test(model)) {
+    throw new StavError(`"${model}" is not a model id. Use one like zai-org/glm-5-2.`, 'bad_model');
+  }
+
+  const programPath = d.which(adapter.program);
+  if (!programPath) {
+    throw new StavError(`${adapter.displayName} is not installed. Install it with: ${INSTALL_HINT[adapter.program] ?? adapter.program}`, 'not_installed');
+  }
+  const conflict = adapter.conflicts ? await adapter.conflicts(d.env.HOME, d.cwd) : null;
+  if (conflict) throw new StavError(conflict, 'settings_conflict');
+
+  // A key in the environment: no sign-in, no key made (B.9).
+  const envKey = d.env.STAV_API_KEY?.trim();
+  if (envKey) return { adapter, slug, model, programPath, key: { secret: envKey, source: 'env' } };
+
+  let token = await d.token();
+  if (!token) {
+    if (!d.prompter.interactive) {
+      throw new StavError('You are not signed in. Run stav login, or set STAV_API_KEY.', 'not_signed_in');
+    }
+    if (!(await confirm(d.prompter, 'You are not signed in to Stav. Sign in now in your browser?'))) {
+      throw new StavError('Not signed in.', 'not_signed_in');
+    }
+    await d.signIn();
+    token = await d.token();
+    if (!token) throw new StavError('Sign-in did not finish.', 'not_signed_in');
+  }
+
+  const workspace = await chooseWorkspace(await stav.workspaces(token), opts.workspace, d.settings.workspace, d.prompter);
+  const rememberWorkspace = !opts.workspace && d.settings.workspace !== workspace.id;
+  const me = await stav.me(token, workspace.id);
+  const person = me.email;
+  const role = (me.team_role ?? workspace.role ?? '').toUpperCase();
+
+  const balance = await stav.walletBalance(token, workspace.id);
+  if (balance !== null && balance <= 0) {
+    throw new StavError(
+      `The workspace ${workspace.name} has no credits, so ${adapter.displayName} would get no answers. Add credits at ${d.cfg.apiUrl}/app/billing, then run this again.`,
+      'wallet_empty',
+    );
+  }
+
+  // Saved per workspace, app AND person: another person signed in on the
+  // same account never gets this person's key.
+  const stored = await readStoredKey(d.store, appKeyName(workspace.id, slug, person));
+  if (stored) {
+    const check = await stav.checkKey(stored.secret);
+    if (check?.valid && check.team_id === workspace.id) {
+      return { adapter, slug, model, programPath, key: { secret: stored.secret, source: 'stored' }, workspace, rememberWorkspace, person, token };
+    }
+  }
+  const teamKey = role === 'OWNER' || role === 'ADMIN';
+  return {
+    adapter, slug, model, programPath, workspace, rememberWorkspace, person, token,
+    key: { create: true, teamKey, name: `${adapter.displayName} (${me.email})` },
+  };
+}
+
+function checkLaunchable(app: PublicApp | null, adapter: Adapter, slug: string): void {
+  if (!app) {
+    throw new StavError(`${adapter.displayName} is not in the Stav app catalogue yet.`, 'not_launchable');
+  }
+  const r = app.launch_recipe;
+  if (!app.cli_available || !r) {
+    throw new StavError(`${adapter.displayName} cannot be launched with the Stav CLI yet. See https://stav.ai/apps/${slug} to set it up by hand.`, 'not_launchable');
+  }
+  if (r.adapter !== adapter.name) {
+    throw new StavError(`Stav launches ${adapter.displayName} in a way this CLI does not know. Update it: npx @stav-ai/cli@latest`, 'update_cli');
+  }
+  if (compareVersions(VERSION, r.min_cli) < 0) {
+    throw new StavError(`Launching ${adapter.displayName} needs Stav CLI ${r.min_cli} or newer (this is ${VERSION}). Update it: npx @stav-ai/cli@latest`, 'update_cli');
+  }
+}
+
+async function readStoredKey(store: Store, name: string): Promise<StoredKey | null> {
+  const raw = await store.get(name);
+  if (!raw) return null;
+  try {
+    const k = JSON.parse(raw) as StoredKey;
+    return typeof k.secret === 'string' ? k : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The refusal of a key, said so the person knows who can fix it. */
+async function explainRefusal(err: StavError, stav: Stav, token: string, teamId: string, workspaceName: string): Promise<StavError> {
+  const admins = await stav.admins(token, teamId);
+  const who = admins.length ? `An owner or admin (${admins.slice(0, 3).join(', ')}) can change this` : 'An owner or admin of the workspace can change this';
+  const policy = `${stav.cfg.apiUrl}/app/api-key-policies`;
+  const text: Record<string, string> = {
+    user_keys_not_enabled: `Personal keys are turned off in ${workspaceName}. ${who} under Govern → Key policies (${policy}).`,
+    self_service_disabled: `In ${workspaceName}, members cannot make their own personal keys. ${who} under Govern → Key policies (${policy}).`,
+    approval_required: `In ${workspaceName}, a personal key needs an admin's approval. Ask for one in the portal (${stav.cfg.apiUrl}/app/api-keys); ${who.toLowerCase()}.`,
+    max_user_keys_reached: `You have the most personal keys ${workspaceName} allows. Revoke one you do not use (${stav.cfg.apiUrl}/app/api-keys), or ${who.toLowerCase()}.`,
+    max_user_key_seats_reached: `${workspaceName} has used all its personal-key seats. ${who}.`,
+    ip_allowlist_required: `${workspaceName} requires an IP allowlist on every workspace key, and the CLI cannot know yours. Make the key in the portal (${stav.cfg.apiUrl}/app/api-keys) and run with STAV_API_KEY.`,
+    team_key_limit_reached: `${workspaceName} has the most workspace keys it allows. Revoke one you do not use (${stav.cfg.apiUrl}/app/api-keys).`,
+  };
+  return text[err.code] ? new StavError(text[err.code], err.code, err.status) : err;
+}
+
+/** Make the key if the plan says so, store it, and return the secret. */
+export async function settleKey(plan: Plan, d: Deps): Promise<string> {
+  if (!('create' in plan.key)) return plan.key.secret;
+  const stav = new Stav(d.cfg, d.fetchFn);
+  const body = { name: plan.key.name, scopes: [...plan.adapter.scopes], client_app: plan.slug };
+  let made;
+  try {
+    made = plan.key.teamKey
+      ? await stav.createTeamKey(plan.token!, plan.workspace!.id, body)
+      : await stav.createUserKey(plan.token!, plan.workspace!.id, body);
+  } catch (err) {
+    if (err instanceof StavError) throw await explainRefusal(err, stav, plan.token!, plan.workspace!.id, plan.workspace!.name);
+    throw err;
+  }
+  await saveAppKey(d.store, appKeyName(plan.workspace!.id, plan.slug, plan.person!), JSON.stringify({ id: made.id, secret: made.full_key }));
+  if (!plan.key.teamKey && !(made.scopes && made.scopes.length)) {
+    // A Stav that does not yet set scopes on personal keys makes a key with
+    // full access: say so rather than claim it is scoped.
+    d.log(`Note: this personal key has full access; your workspace's Stav does not limit personal keys to ${plan.adapter.scopes.join(', ')} yet.`);
+  }
+  return made.full_key;
+}
+
+export function describePlan(plan: Plan, launch: LaunchPlan, appArgs: string[], storeKind: Store['kind'] = 'keychain'): string[] {
+  const lines: string[] = [];
+  if (plan.workspace) lines.push(`Workspace: ${plan.workspace.name}`);
+  if ('create' in plan.key) {
+    lines.push(
+      plan.key.teamKey
+        ? `Make a workspace API key "${plan.key.name}" for ${plan.adapter.displayName}, with access to ${plan.adapter.scopes.join(', ')} only.`
+        // A Stav that does not yet limit personal keys makes this key with
+        // full access, so this is said before the question, not after.
+        : `Make a personal API key "${plan.key.name}" for ${plan.adapter.displayName}, asking for access to ${plan.adapter.scopes.join(', ')} only. If Stav cannot limit personal keys yet, the key has full access to your workspace.`,
+      storeKind === 'keychain'
+        ? 'Keep it in your keychain (never in this folder), and use it next time.'
+        : 'Keep it in a file only you can read (no keychain here; never in this folder), and use it next time.',
+    );
+  } else {
+    lines.push(plan.key.source === 'env' ? 'Use the key in STAV_API_KEY.' : `Use your saved ${plan.adapter.displayName} key.`);
+  }
+  lines.push(`Start ${plan.adapter.displayName} (${plan.programPath}) with:`);
+  for (const l of launch.describe) lines.push(`  ${l}`);
+  if (appArgs.length) lines.push(`  your arguments: ${appArgs.join(' ')}`);
+  return lines;
+}
+
+export async function launch(opts: LaunchOptions, d: Deps): Promise<number> {
+  const plan = await planLaunch(opts, d);
+  const preview = plan.adapter.plan({ gatewayUrl: d.cfg.gatewayUrl, key: '<key>', model: plan.model });
+  for (const line of describePlan(plan, preview, opts.appArgs, d.store.kind)) d.log(line);
+  const changes = 'create' in plan.key;
+  if (!opts.yes) {
+    if (!d.prompter.interactive) {
+      if (changes) throw new StavError('This makes an API key. Run it in a terminal, or add --yes.', 'confirm_required');
+    } else if (!(await confirm(d.prompter, changes ? 'Go ahead?' : 'Start it?'))) {
+      d.log('Nothing was changed.');
+      return 1;
+    }
+  }
+  if (plan.workspace && plan.rememberWorkspace) await d.saveSetting('workspace', plan.workspace.id);
+  const secret = await settleKey(plan, d);
+  const run = plan.adapter.plan({ gatewayUrl: d.cfg.gatewayUrl, key: secret, model: plan.model });
+  const env: NodeJS.ProcessEnv = { ...d.env };
+  for (const k of run.unset) delete env[k];
+  Object.assign(env, run.env);
+  // An argv array and no shell: nothing in a value is ever run as a command.
+  return d.spawn(plan.programPath, [...run.args, ...opts.appArgs], { stdio: 'inherit', env, shell: false });
+}
+
+/** PATH lookup without a shell. */
+export function which(program: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  for (const dir of (env.PATH ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    const full = path.join(dir, program);
+    // Absolute PATH entries only: an empty or relative entry would run a
+    // program from the current folder.
+    if (!path.isAbsolute(dir)) continue;
+    try {
+      accessSync(full, constants.X_OK);
+      if (!statSync(full).isFile()) continue;
+      return full;
+    } catch {
+      // Not here.
+    }
+  }
+  return null;
+}
+
+/** Run the app in the foreground; resolve with its exit code. */
+export function runChild(command: string, args: string[], options: SpawnOptions): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const child = nodeSpawn(command, args, options);
+    // Ctrl-C reaches the app by itself (same foreground process group), so
+    // the CLI only ignores it; forwarding it too would be a second Ctrl-C,
+    // which both apps read as "force quit". TERM and HUP are forwarded.
+    const onInt = () => undefined;
+    const onTerm = () => child.kill('SIGTERM');
+    const onHup = () => child.kill('SIGHUP');
+    process.on('SIGINT', onInt);
+    process.on('SIGTERM', onTerm);
+    process.on('SIGHUP', onHup);
+    child.on('error', (err) => reject(new StavError(`Could not start ${command}: ${err.message}`, 'spawn_failed')));
+    child.on('exit', (code, signal) => {
+      process.off('SIGINT', onInt);
+      process.off('SIGTERM', onTerm);
+      process.off('SIGHUP', onHup);
+      resolve(code ?? (signal ? 128 + (os.constants.signals[signal] ?? 0) : 1));
+    });
+  });
+}

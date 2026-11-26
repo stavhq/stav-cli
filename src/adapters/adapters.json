@@ -1,0 +1,16 @@
+{
+  "_comment": "The launch adapters the Stav CLI has compiled in. A catalogue recipe may only pick one of these, for the apps listed. Kept byte-identical between the CLI and the Stav API.",
+  "version": 1,
+  "adapters": {
+    "claude-code": {
+      "apps": [
+        "claude-code"
+      ]
+    },
+    "codex": {
+      "apps": [
+        "codex"
+      ]
+    }
+  }
+}

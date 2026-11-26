@@ -1,0 +1,49 @@
+{
+  "name": "@stav-ai/cli",
+  "version": "0.1.0",
+  "description": "Run your coding agent on Stav: sign in, get a key for the app, and start it pointed at the Stav gateway.",
+  "type": "module",
+  "bin": {
+    "stav": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test 'src/**/*.test.ts'",
+    "clean": "rm -rf dist"
+  },
+  "optionalDependencies": {
+    "@napi-rs/keyring": "2.1.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "keywords": [
+    "stav",
+    "cli",
+    "claude-code",
+    "codex",
+    "sovereign",
+    "inference"
+  ],
+  "homepage": "https://stav.ai/apps",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stavhq/stav-cli.git"
+  },
+  "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  }
+}

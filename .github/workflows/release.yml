@@ -1,0 +1,111 @@
+# Release the Stav CLI to npm — runs in the PUBLIC repo stavhq/stav-cli.
+#
+# This file is developed upstream, in Stav's own repository, and reaches
+# this public repo through a mirror. Do not edit it here: the next mirror
+# overwrites it.
+#
+# Started by hand only (workflow_dispatch). It STAGES the version on npm with
+# trusted publishing (OIDC, no token). A staged version is not public: a
+# maintainer approves it on npmjs.com (Staged Packages) or with
+# `npm stage approve <id>`, with 2FA. Nothing in this workflow makes a version
+# public on its own.
+#
+# The tag v<version> is pushed just before staging, and removed if staging
+# fails. If a staged version is later rejected, the tag stays: bump the
+# version before the next run.
+#
+# The npm trusted publisher for @stav-ai/cli names this repo and this file
+# name (release.yml). Renaming the file breaks publishing.
+
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # Releases come from main only. Trusted publishing works on
+    # GitHub-hosted runners only.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # push the version tag
+      id-token: write   # npm trusted publishing (OIDC)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "26"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Check npm can stage-publish
+        run: |
+          v="$(npm --version)"
+          echo "npm $v"
+          # npm stage publish needs npm 11.15.0 or later.
+          node -e '
+            const [a, b] = process.argv[1].split(".").map(Number);
+            if (a < 11 || (a === 11 && b < 15)) { console.error("npm " + process.argv[1] + " is older than 11.15.0"); process.exit(1); }
+          ' "$v"
+
+      - name: Read the version
+        id: version
+        run: |
+          V="$(node -p 'require("./package.json").version')"
+          N="$(node -p 'require("./package.json").name')"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "name=$N" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$V" > /dev/null; then
+            echo "::error::tag v$V already exists: bump the version in package.json and src/version.ts upstream first"
+            exit 1
+          fi
+          if npm view "$N@$V" version > /dev/null 2>&1; then
+            echo "::error::$N@$V is already on npm: bump the version in package.json and src/version.ts upstream first"
+            exit 1
+          fi
+
+      - name: Install, check and test
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm test
+          npm run build
+
+      # The tag goes first: a re-run then refuses this version, so it is
+      # never staged twice. If staging fails, the tag is removed again.
+      - name: Tag the release
+        id: tag
+        env:
+          V: ${{ steps.version.outputs.version }}
+        run: |
+          git tag "v$V"
+          git push origin "v$V"
+
+      - name: Stage on npm
+        # prepack builds dist/ again. Provenance comes with trusted publishing.
+        run: npm stage publish
+
+      - name: Remove the tag if staging failed
+        # Only a tag this run pushed; never one that was already there.
+        if: failure() && steps.tag.outcome == 'success'
+        env:
+          V: ${{ steps.version.outputs.version }}
+        run: git push origin ":refs/tags/v$V" || true
+
+      - name: Summary
+        env:
+          V: ${{ steps.version.outputs.version }}
+        run: |
+          {
+            echo "### Staged ${{ steps.version.outputs.name }}@$V"
+            echo
+            echo "Not public yet. Approve it on npmjs.com → Staged Packages, or run \`npm stage approve <id>\` (2FA)."
+          } >> "$GITHUB_STEP_SUMMARY"
