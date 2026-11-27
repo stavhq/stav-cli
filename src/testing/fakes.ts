@@ -63,6 +63,8 @@ export function standardRoutes(over: Record<string, Handler> = {}): Record<strin
     'GET portal.test/api/settings/me/teams': () => ({ body: [{ id: 't1', name: 'Acme', slug: 'acme', role: 'ADMIN' }] }),
     'GET portal.test/api/auth/me': () => ({ body: { email: 'ada@acme.test', team_id: 't1', team_name: 'Acme', team_role: 'ADMIN' } }),
     'GET portal.test/api/billing/wallet': () => ({ body: { balance: 12.5 } }),
+    'GET gw.test/v1/models/zai-org/glm-5-2/endpoints': () => ({ body: { data: { id: 'zai-org/glm-5-2', endpoints: [{ context_length: 96000 }, { context_length: 1048576 }, { context_length: null }] } } }),
+    'GET gw.test/v1/models/zai-org/glm-5-2': () => ({ body: { id: 'zai-org/glm-5-2', context_length: 96000 } }),
     'POST portal.test/api/api-keys/': (c) => ({ body: { id: 'k1', full_key: 'sk_stav_live_SECRET', name: (c.body as { name: string }).name } }),
     'POST portal.test/api/user-keys/': (c) => ({ body: { id: 'u1', full_key: 'sk_stav_user_live_SECRET', name: (c.body as { name: string }).name } }),
     'GET gw.test/v1/auth/validate': (c) => (c.headers.Authorization === 'Bearer sk_stav_live_SAVED'

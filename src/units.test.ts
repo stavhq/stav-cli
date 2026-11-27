@@ -9,6 +9,7 @@ import { ADAPTERS, ADAPTER_LIST, adapterForApp, resolveApp } from './adapters/in
 import { challengeOf, newVerifier } from './auth/pkce.js';
 import { loadConfig } from './config.js';
 import { readError } from './errors.js';
+import { terminalText } from './terminal-text.js';
 import { appKeyName, FileStore, forgetAppKeys, MemoryStore, saveAppKey } from './store/index.js';
 import { which } from './launch.js';
 import { compareVersions } from './version-compare.js';
@@ -131,4 +132,12 @@ test('version compare', () => {
 test('VERSION matches package.json', () => {
   const pkg = JSON.parse(readFileSync(path.join(HERE, '..', 'package.json'), 'utf8')) as { version: string };
   assert.equal(VERSION, pkg.version);
+});
+
+test('terminal text: escape sequences and bidi overrides are removed, line feeds and tabs kept', () => {
+  assert.equal(terminalText('a\u001b]0;x\u0007b'), 'a ]0;x b');
+  assert.equal(terminalText('a\u001b[2Kb\rc'), 'a [2Kb c');
+  assert.equal(terminalText('a\u009b31mb\u202ec\u2066d'), 'a 31mb c d');
+  assert.equal(terminalText('a\u200fb\u061cc\u2028d'), 'a b c d');
+  assert.equal(terminalText('line 1\n\tline 2'), 'line 1\n\tline 2');
 });

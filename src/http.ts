@@ -17,6 +17,8 @@ export interface RequestOptions {
   body?: unknown;
   /** Answer null instead of throwing for these statuses. */
   nullOn?: number[];
+  /** Give up after this long (default 30 s). */
+  timeoutMs?: number;
 }
 
 export const USER_AGENT = `stav-cli/${VERSION} (${process.platform}; node ${process.versions.node})`;
@@ -32,7 +34,7 @@ export async function request<T>(fetchFn: Fetch, url: string, opts: RequestOptio
       method: opts.method ?? (opts.body !== undefined ? 'POST' : 'GET'),
       headers,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
     });
   } catch (err) {
     throw new StavError(`Could not reach ${new URL(url).host}: ${err instanceof Error ? err.message : String(err)}`, 'network');

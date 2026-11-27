@@ -2,6 +2,8 @@
 
 import { createInterface } from 'node:readline/promises';
 
+import { terminalText } from './terminal-text.js';
+
 export interface Prompter {
   readonly interactive: boolean;
   ask(question: string): Promise<string>;
@@ -12,7 +14,7 @@ export const terminal: Prompter = {
   async ask(question) {
     const rl = createInterface({ input: process.stdin, output: process.stderr });
     try {
-      return (await rl.question(question)).trim();
+      return (await rl.question(terminalText(question))).trim();
     } finally {
       rl.close();
     }

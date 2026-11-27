@@ -31,14 +31,16 @@ The first release launches **Claude Code** (`claude`) and **Codex**
 1. Checks the app can be launched, and that your workspace has credits.
 2. Shows what it will do, and asks once.
 3. Makes an API key for the app, or uses the one it saved last time:
-   - a workspace key if you are an owner or admin, a personal key if you are
-     a member (under your workspace's key policy);
+   - a personal key, under your workspace's key policy; if that policy
+     refuses it and you are an owner or admin, a workspace key instead;
    - named for the app and you, marked with the app in your request log;
    - with only the scope the app needs (`inference:messages` for Claude Code,
      `inference:chat` for Codex).
 4. Starts the app with the Stav gateway and the key in its environment.
    **No file is written.** Your `~/.claude` and `~/.codex/config.toml` are not
-   changed.
+   changed. For a model Claude Code does not know, the CLI also tells it the
+   model's context window (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`, the largest
+   window Stav serves that model at for your workspace).
 
 The key is kept in your operating system's keychain, or in a file only you
 can read when there is no keychain. Never in your project folder.

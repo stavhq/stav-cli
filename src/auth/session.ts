@@ -18,6 +18,7 @@ import { StavError } from '../errors.js';
 import type { Fetch } from '../http.js';
 import { USER_AGENT } from '../http.js';
 import type { Store } from '../store/index.js';
+import { terminalText } from '../terminal-text.js';
 import { challengeOf, newState, newVerifier } from './pkce.js';
 
 export const CALLBACK_PORTS = [53682, 53683, 53684] as const;
@@ -130,7 +131,7 @@ export const defaultIO: LoginIO = {
       // The URL is printed too.
     }
   },
-  log: (line) => process.stderr.write(`${line}\n`),
+  log: (line) => process.stderr.write(`${terminalText(line)}\n`),
 };
 
 /** Text from a web page, safe to print: no control characters, bounded. */

@@ -18,6 +18,7 @@ import { loadConfig } from './config.js';
 import { StavError } from './errors.js';
 import { launch, runChild, which, type Deps } from './launch.js';
 import { terminal } from './prompt.js';
+import { terminalText } from './terminal-text.js';
 import { Stav } from './stav.js';
 import { forgetAppKeys, openStore, readSettings, writeSetting } from './store/index.js';
 import { VERSION } from './version.js';
@@ -46,8 +47,9 @@ Examples:
   stav launch codex --model zai-org/glm-5-2
 `;
 
-const out = (line = '') => process.stdout.write(`${line}\n`);
-const err = (line: string) => process.stderr.write(`${line}\n`);
+// Every line goes through terminalText: much of it is text from the Stav API.
+const out = (line = '') => process.stdout.write(`${terminalText(line)}\n`);
+const err = (line: string) => process.stderr.write(`${terminalText(line)}\n`);
 
 async function main(argv: string[]): Promise<number> {
   const dash = argv.indexOf('--');

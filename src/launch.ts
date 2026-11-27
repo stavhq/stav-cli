@@ -67,7 +67,12 @@ interface Plan {
   slug: string;
   model: string | null;
   programPath: string;
-  key: { secret: string; source: 'env' | 'stored' } | { create: true; teamKey: boolean; name: string };
+  /**
+   * A new key is always a personal key first. ``orWorkspaceKey``: an OWNER
+   * or ADMIN whose workspace refuses the personal key by policy gets a
+   * workspace key instead (Roland 2026-11-27, amends C-5).
+   */
+  key: { secret: string; source: 'env' | 'stored' } | { create: true; orWorkspaceKey: boolean; name: string };
   workspace?: { id: string; name: string };
   /** Save the workspace as the default: only when the person picked it, never for a one-off --workspace. */
   rememberWorkspace?: boolean;
@@ -140,10 +145,10 @@ export async function planLaunch(opts: LaunchOptions, d: Deps): Promise<Plan> {
       return { adapter, slug, model, programPath, key: { secret: stored.secret, source: 'stored' }, workspace, rememberWorkspace, person, token };
     }
   }
-  const teamKey = role === 'OWNER' || role === 'ADMIN';
+  const orWorkspaceKey = role === 'OWNER' || role === 'ADMIN';
   return {
     adapter, slug, model, programPath, workspace, rememberWorkspace, person, token,
-    key: { create: true, teamKey, name: `${adapter.displayName} (${me.email})` },
+    key: { create: true, orWorkspaceKey, name: `${adapter.displayName} (${me.email})` },
   };
 }
 
@@ -191,22 +196,42 @@ async function explainRefusal(err: StavError, stav: Stav, token: string, teamId:
   return text[err.code] ? new StavError(text[err.code], err.code, err.status) : err;
 }
 
+/**
+ * The refusals of a personal key that come from the workspace's key policy.
+ * Each is a 403 that makes nothing, so trying a workspace key after it
+ * leaves no half-made key behind.
+ */
+export const POLICY_REFUSALS: ReadonlyMap<string, string> = new Map([
+  ['user_keys_not_enabled', 'personal keys are turned off'],
+  ['self_service_disabled', 'members cannot make their own personal keys'],
+  ['approval_required', 'a personal key needs an approval'],
+  ['max_user_keys_reached', 'you have the most personal keys it allows'],
+  ['max_user_key_seats_reached', 'all its personal-key seats are used'],
+]);
+
 /** Make the key if the plan says so, store it, and return the secret. */
 export async function settleKey(plan: Plan, d: Deps): Promise<string> {
   if (!('create' in plan.key)) return plan.key.secret;
   const stav = new Stav(d.cfg, d.fetchFn);
   const body = { name: plan.key.name, scopes: [...plan.adapter.scopes], client_app: plan.slug };
+  const refused = async (err: unknown) =>
+    err instanceof StavError ? explainRefusal(err, stav, plan.token!, plan.workspace!.id, plan.workspace!.name) : err;
   let made;
+  let personal = true;
   try {
-    made = plan.key.teamKey
-      ? await stav.createTeamKey(plan.token!, plan.workspace!.id, body)
-      : await stav.createUserKey(plan.token!, plan.workspace!.id, body);
+    made = await stav.createUserKey(plan.token!, plan.workspace!.id, body);
   } catch (err) {
-    if (err instanceof StavError) throw await explainRefusal(err, stav, plan.token!, plan.workspace!.id, plan.workspace!.name);
-    throw err;
+    if (!plan.key.orWorkspaceKey || !(err instanceof StavError) || !POLICY_REFUSALS.has(err.code)) throw await refused(err);
+    d.log(`In ${plan.workspace!.name}, ${POLICY_REFUSALS.get(err.code)}, so a workspace key is made instead.`);
+    personal = false;
+    try {
+      made = await stav.createTeamKey(plan.token!, plan.workspace!.id, body);
+    } catch (err2) {
+      throw await refused(err2);
+    }
   }
   await saveAppKey(d.store, appKeyName(plan.workspace!.id, plan.slug, plan.person!), JSON.stringify({ id: made.id, secret: made.full_key }));
-  if (!plan.key.teamKey && !(made.scopes && made.scopes.length)) {
+  if (personal && !(made.scopes && made.scopes.length)) {
     // A Stav that does not yet set scopes on personal keys makes a key with
     // full access: say so rather than claim it is scoped.
     d.log(`Note: this personal key has full access; your workspace's Stav does not limit personal keys to ${plan.adapter.scopes.join(', ')} yet.`);
@@ -218,12 +243,15 @@ export function describePlan(plan: Plan, launch: LaunchPlan, appArgs: string[], 
   const lines: string[] = [];
   if (plan.workspace) lines.push(`Workspace: ${plan.workspace.name}`);
   if ('create' in plan.key) {
+    // A Stav that does not yet limit personal keys makes this key with
+    // full access, so this is said before the question, not after.
     lines.push(
-      plan.key.teamKey
-        ? `Make a workspace API key "${plan.key.name}" for ${plan.adapter.displayName}, with access to ${plan.adapter.scopes.join(', ')} only.`
-        // A Stav that does not yet limit personal keys makes this key with
-        // full access, so this is said before the question, not after.
-        : `Make a personal API key "${plan.key.name}" for ${plan.adapter.displayName}, asking for access to ${plan.adapter.scopes.join(', ')} only. If Stav cannot limit personal keys yet, the key has full access to your workspace.`,
+      `Make a personal API key "${plan.key.name}" for ${plan.adapter.displayName}, asking for access to ${plan.adapter.scopes.join(', ')} only. If Stav cannot limit personal keys yet, the key has full access to your workspace.`,
+    );
+    if (plan.key.orWorkspaceKey) {
+      lines.push(`If ${plan.workspace!.name} does not allow personal keys, make a workspace API key with the same name and access instead.`);
+    }
+    lines.push(
       storeKind === 'keychain'
         ? 'Keep it in your keychain (never in this folder), and use it next time.'
         : 'Keep it in a file only you can read (no keychain here; never in this folder), and use it next time.',
@@ -252,12 +280,34 @@ export async function launch(opts: LaunchOptions, d: Deps): Promise<number> {
   }
   if (plan.workspace && plan.rememberWorkspace) await d.saveSetting('workspace', plan.workspace.id);
   const secret = await settleKey(plan, d);
-  const run = plan.adapter.plan({ gatewayUrl: d.cfg.gatewayUrl, key: secret, model: plan.model });
+  const contextWindow = await readContextWindow(plan, secret, d);
+  const run = plan.adapter.plan({ gatewayUrl: d.cfg.gatewayUrl, key: secret, model: plan.model, contextWindow });
   const env: NodeJS.ProcessEnv = { ...d.env };
   for (const k of run.unset) delete env[k];
   Object.assign(env, run.env);
   // An argv array and no shell: nothing in a value is ever run as a command.
   return d.spawn(plan.programPath, [...run.args, ...opts.appArgs], { stdio: 'inherit', env, shell: false });
+}
+
+/**
+ * The model's context window for this workspace, when the adapter wants it.
+ * Never stops the launch: without it the app keeps its own assumption, and
+ * the person is told.
+ */
+async function readContextWindow(plan: Plan, key: string, d: Deps): Promise<number | null> {
+  if (!plan.model || !plan.adapter.wantsContextWindow?.(plan.model)) return null;
+  let n: number | null = null;
+  d.log(`Reading the context window of ${plan.model} from Stav...`);
+  try {
+    const stav = new Stav(d.cfg, d.fetchFn);
+    stav.onNote = d.log;
+    n = await stav.modelContext(key, plan.model);
+  } catch (err) {
+    d.log(`Could not read the context window of ${plan.model} (${err instanceof Error ? err.message : String(err)}); ${plan.adapter.displayName} uses its own guess.`);
+    return null;
+  }
+  if (n === null) d.log(`Stav does not know the context window of ${plan.model} for your workspace; ${plan.adapter.displayName} uses its own guess.`);
+  return n;
 }
 
 /** PATH lookup without a shell. */

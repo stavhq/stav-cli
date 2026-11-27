@@ -7,12 +7,16 @@ import { StavError } from './errors.js';
 
 const LAUNCH = { app: 'claude', appArgs: [] as string[] };
 
-test('AC-12: an ADMIN gets a scoped workspace key named for the app, then the app starts', async () => {
-  const t = deps(standardRoutes());
+test('AC-12: an ADMIN gets a scoped personal key named for the app first, then the app starts', async () => {
+  const t = deps(standardRoutes({
+    'POST portal.test/api/user-keys/': (c) => ({ body: { id: 'u1', full_key: 'sk_stav_live_SECRET', name: (c.body as { name: string }).name, scopes: ['inference:messages'] } }),
+  }));
   assert.equal(await launch(LAUNCH, t.d), 0);
 
-  const made = t.calls.find((c) => c.method === 'POST');
-  assert.equal(made?.path, 'portal.test/api/api-keys/');
+  const posts = t.calls.filter((c) => c.method === 'POST');
+  assert.equal(posts.length, 1, 'one key, no workspace key as well');
+  const made = posts[0];
+  assert.equal(made?.path, 'portal.test/api/user-keys/');
   assert.deepEqual(made?.body, {
     name: 'Claude Code (ada@acme.test)', scopes: ['inference:messages'], client_app: 'claude-code', environment: 'PRODUCTION',
   });
@@ -27,6 +31,10 @@ test('AC-12: an ADMIN gets a scoped workspace key named for the app, then the ap
   assert.equal(env.ANTHROPIC_AUTH_TOKEN, 'sk_stav_live_SECRET');
   assert.equal(env.ANTHROPIC_BASE_URL, 'https://gw.test');
   assert.equal(env.ANTHROPIC_MODEL, 'zai-org/glm-5-2');
+  assert.equal(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '1048576', 'the largest window any endpoint of this workspace states');
+  const windowCall = t.calls.find((c) => c.path === 'gw.test/v1/models/zai-org/glm-5-2/endpoints');
+  assert.equal(windowCall?.headers.Authorization, 'Bearer sk_stav_live_SECRET', 'read with the new key, so the workspace policy applies');
+  assert.ok(t.logs.some((l) => /1048576 tokens of context, but at 96000 on one endpoint/.test(l)), 'the person is told the windows differ');
   assert.ok(!t.logs.join('\n').includes('SECRET'), 'the key is never printed');
 
   assert.equal(JSON.parse((await t.store.get('key:t1:claude-code:ada@acme.test'))!).secret, 'sk_stav_live_SECRET');
@@ -70,7 +78,60 @@ test('a saved key that no longer works is replaced', async () => {
   const t = deps(standardRoutes());
   await t.store.set('key:t1:claude-code:ada@acme.test', JSON.stringify({ id: 'k0', secret: 'sk_stav_live_REVOKED' }));
   await launch(LAUNCH, t.d);
-  assert.ok(t.calls.some((c) => c.method === 'POST' && c.path === 'portal.test/api/api-keys/'));
+  assert.ok(t.calls.some((c) => c.method === 'POST' && c.path === 'portal.test/api/user-keys/'));
+});
+
+for (const code of ['user_keys_not_enabled', 'self_service_disabled', 'approval_required', 'max_user_keys_reached', 'max_user_key_seats_reached']) {
+  test(`an ADMIN whose workspace refuses a personal key (${code}) gets a workspace key instead, and says so`, async () => {
+    const t = deps(standardRoutes({
+      'POST portal.test/api/user-keys/': () => ({ status: 403, body: { detail: { error: { code, message: 'no', type: 'permission_error' } } } }),
+    }));
+    assert.equal(await launch(LAUNCH, t.d), 0);
+    const posts = t.calls.filter((c) => c.method === 'POST').map((c) => c.path);
+    assert.deepEqual(posts, ['portal.test/api/user-keys/', 'portal.test/api/api-keys/']);
+    assert.ok(t.logs.some((l) => /workspace key is made instead/.test(l) && !l.includes(code)), 'a plain reason, not the code');
+    assert.equal(JSON.parse((await t.store.get('key:t1:claude-code:ada@acme.test'))!).secret, 'sk_stav_live_SECRET');
+    assert.equal(t.spawned.length, 1);
+  });
+}
+
+test('an ADMIN refused for another reason gets no workspace key: the refusal stands and nothing runs', async () => {
+  const t = deps(standardRoutes({
+    'POST portal.test/api/user-keys/': () => ({ status: 422, body: { detail: { error: { code: 'invalid_scopes', message: 'bad', type: 'invalid_request_error' } } } }),
+  }));
+  await assert.rejects(launch(LAUNCH, t.d), (e: StavError) => e.code === 'invalid_scopes');
+  assert.ok(!t.calls.some((c) => c.path === 'portal.test/api/api-keys/'));
+  assert.equal(t.spawned.length, 0);
+});
+
+test('an ADMIN whose fallback workspace key is refused too gets that refusal explained, and nothing runs', async () => {
+  const t = deps(standardRoutes({
+    'POST portal.test/api/user-keys/': () => ({ status: 403, body: { detail: { error: { code: 'self_service_disabled', message: 'no', type: 'permission_error' } } } }),
+    'POST portal.test/api/api-keys/': () => ({ status: 403, body: { detail: { error: { code: 'ip_allowlist_required', message: 'no', type: 'permission_error' } } } }),
+  }));
+  await assert.rejects(launch(LAUNCH, t.d), (e: StavError) => e.code === 'ip_allowlist_required' && /STAV_API_KEY/.test(e.message));
+  assert.equal(t.spawned.length, 0);
+  assert.equal(await t.store.get('key:t1:claude-code:ada@acme.test'), null);
+});
+
+test('a MEMBER refused by policy gets no workspace key', async () => {
+  const t = deps(standardRoutes({
+    'GET portal.test/api/auth/me': () => ({ body: { email: 'm@acme.test', team_role: 'MEMBER' } }),
+    'POST portal.test/api/user-keys/': () => ({ status: 403, body: { detail: { error: { code: 'self_service_disabled', message: 'no', type: 'permission_error' } } } }),
+  }));
+  await assert.rejects(launch(LAUNCH, t.d), (e: StavError) => e.code === 'self_service_disabled');
+  assert.ok(!t.calls.some((c) => c.path === 'portal.test/api/api-keys/'));
+});
+
+test('the plan for an ADMIN names the workspace key as the fallback; a MEMBER is told nothing of it', async () => {
+  const a = deps(standardRoutes());
+  await launch(LAUNCH, a.d);
+  assert.ok(a.logs.some((l) => /does not allow personal keys, make a workspace API key/.test(l)));
+  const m = deps(standardRoutes({
+    'GET portal.test/api/auth/me': () => ({ body: { email: 'm@acme.test', team_role: 'MEMBER' } }),
+  }));
+  await launch(LAUNCH, m.d);
+  assert.ok(!m.logs.some((l) => /workspace API key/.test(l)));
 });
 
 test('STAV_API_KEY skips sign-in and makes no key', async () => {
@@ -138,7 +199,7 @@ test('Codex: the provider is set with -c for this run only, and the key is only 
   assert.deepEqual(run.args.slice(-4), ['-m', 'zai-org/glm-5-2', 'exec', 'hi']);
   assert.ok(run.args.includes('model_providers.stav.base_url="https://gw.test/v1"'));
   assert.ok(!run.args.join(' ').includes('SECRET'));
-  assert.equal((run.options.env as Record<string, string>).STAV_API_KEY, 'sk_stav_live_SECRET');
+  assert.equal((run.options.env as Record<string, string>).STAV_API_KEY, 'sk_stav_user_live_SECRET');
   const made = t.calls.find((c) => c.method === 'POST');
   assert.deepEqual((made?.body as { scopes: string[] }).scopes, ['inference:chat']);
 });
@@ -199,3 +260,78 @@ test('a personal key is said, before the question, to maybe have full access', a
   assert.ok(t.logs.some((l) => /full access to your workspace/.test(l)));
   assert.ok(!t.calls.some((c) => c.method === 'POST'), 'said before anything is made');
 });
+
+test('Claude Code: an unknown window leaves Claude Code its own guess, says so, and still starts', async () => {
+  const t = deps(standardRoutes({
+    'GET gw.test/v1/models/zai-org/glm-5-2/endpoints': () => ({ status: 404, body: {} }),
+    'GET gw.test/v1/models/zai-org/glm-5-2': () => ({ status: 404, body: {} }),
+  }));
+  assert.equal(await launch(LAUNCH, t.d), 0);
+  assert.equal((t.spawned[0].options.env as Record<string, string>).CLAUDE_CODE_MAX_CONTEXT_TOKENS, undefined);
+  assert.ok(t.logs.some((l) => /does not know the context window/.test(l)));
+});
+
+test('Claude Code: a gateway that cannot be reached for the window does not stop the launch', async () => {
+  const t = deps(standardRoutes({ 'GET gw.test/v1/models/zai-org/glm-5-2/endpoints': () => ({ status: 500, body: { detail: 'boom' } }) }));
+  assert.equal(await launch(LAUNCH, t.d), 0);
+  assert.ok(t.logs.some((l) => /Could not read the context window/.test(l)));
+});
+
+test('Claude Code: a Claude model keeps its own window and no window is read', async () => {
+  const t = deps(standardRoutes());
+  await launch({ ...LAUNCH, model: 'anthropic/claude-sonnet-4-6' }, t.d);
+  assert.ok(!t.calls.some((c) => c.path.startsWith('gw.test/v1/models/')));
+  assert.equal((t.spawned[0].options.env as Record<string, string>).CLAUDE_CODE_MAX_CONTEXT_TOKENS, undefined);
+});
+
+test('Codex reads no window', async () => {
+  const t = deps(standardRoutes());
+  await launch({ app: 'codex', model: 'zai-org/glm-5-2', appArgs: [] }, t.d);
+  assert.ok(!t.calls.some((c) => c.path.startsWith('gw.test/v1/models/')));
+});
+
+test('the plan names the window before the question', async () => {
+  const t = deps(standardRoutes());
+  await launch(LAUNCH, t.d);
+  assert.ok(t.logs.some((l) => /CLAUDE_CODE_MAX_CONTEXT_TOKENS=<the model's largest context window/.test(l)));
+});
+
+test("Claude Code: no endpoint states a window, so the model's own figure is used", async () => {
+  const t = deps(standardRoutes({
+    'GET gw.test/v1/models/zai-org/glm-5-2/endpoints': () => ({ body: { data: { endpoints: [{ context_length: null }] } } }),
+    'GET gw.test/v1/models/zai-org/glm-5-2': () => ({ body: { context_length: 202752 } }),
+  }));
+  await launch(LAUNCH, t.d);
+  assert.equal((t.spawned[0].options.env as Record<string, string>).CLAUDE_CODE_MAX_CONTEXT_TOKENS, '202752');
+});
+
+test("Claude Code: a window from the person's own shell is removed when Stav knows none", async () => {
+  const t = deps(standardRoutes({
+    'GET gw.test/v1/models/zai-org/glm-5-2/endpoints': () => ({ status: 404, body: {} }),
+    'GET gw.test/v1/models/zai-org/glm-5-2': () => ({ status: 404, body: {} }),
+  }));
+  t.d.env = { ...t.d.env, CLAUDE_CODE_MAX_CONTEXT_TOKENS: '2000000' };
+  await launch(LAUNCH, t.d);
+  assert.equal((t.spawned[0].options.env as Record<string, string>).CLAUDE_CODE_MAX_CONTEXT_TOKENS, undefined);
+});
+
+test('Claude Code: a non-Anthropic slug with claude- in it still gets its window', async () => {
+  const t = deps(standardRoutes({
+    'GET gw.test/v1/models/some-lab/claude-distill/endpoints': () => ({ body: { data: { endpoints: [{ context_length: 131072 }] } } }),
+  }));
+  await launch({ ...LAUNCH, model: 'some-lab/claude-distill' }, t.d);
+  assert.equal((t.spawned[0].options.env as Record<string, string>).CLAUDE_CODE_MAX_CONTEXT_TOKENS, '131072');
+});
+
+for (const model of ['auto', '@acme/coding']) {
+  test(`Claude Code: no window is read for ${model}, a Router picks the model`, async () => {
+    const t = deps(standardRoutes());
+    await launch({ ...LAUNCH, model }, t.d);
+    assert.ok(!t.calls.some((c) => c.path.startsWith('gw.test/v1/models/')));
+    assert.ok(!t.logs.some((l) => /CLAUDE_CODE_MAX_CONTEXT_TOKENS/.test(l)), 'the plan promises no window');
+    const u = deps(standardRoutes());
+    u.d.env = { ...u.d.env, CLAUDE_CODE_MAX_CONTEXT_TOKENS: '2000000' };
+    await launch({ ...LAUNCH, model }, u.d);
+    assert.equal((u.spawned[0].options.env as Record<string, string>).CLAUDE_CODE_MAX_CONTEXT_TOKENS, undefined, 'a shell window never reaches a Stav launch');
+  });
+}

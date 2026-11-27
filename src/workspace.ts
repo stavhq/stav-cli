@@ -6,6 +6,7 @@
 
 import { StavError } from './errors.js';
 import type { Prompter } from './prompt.js';
+import { terminalText } from './terminal-text.js';
 
 export interface Workspace {
   id: string;
@@ -42,7 +43,7 @@ export async function chooseWorkspace(
       'workspace_required',
     );
   }
-  all.forEach((w, i) => process.stderr.write(`  ${i + 1}. ${w.name}${w.slug ? ` (${w.slug})` : ''}, ${w.role.toLowerCase()}\n`));
+  all.forEach((w, i) => process.stderr.write(`${terminalText(`  ${i + 1}. ${w.name}${w.slug ? ` (${w.slug})` : ''}, ${w.role.toLowerCase()}`)}\n`));
   for (;;) {
     const answer = await prompter.ask(`Which workspace? 1-${all.length}: `);
     const n = Number.parseInt(answer, 10);

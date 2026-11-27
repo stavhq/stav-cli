@@ -37,7 +37,17 @@ export interface NewKey {
   scopes?: string[] | null;
 }
 
+/**
+ * The window is a nicety: each read gives up after this. The second read runs
+ * only when no endpoint states a window, so a slow gateway delays the start by
+ * at most twice this (10 s).
+ */
+const WINDOW_TIMEOUT_MS = 5_000;
+
 export class Stav {
+  /** Where a note for the person goes (the launch sets it). */
+  onNote?: (line: string) => void;
+
   constructor(readonly cfg: Config, readonly fetchFn: Fetch) {}
 
   workspaces(token: string) {
@@ -58,6 +68,31 @@ export class Stav {
   /** Null while the catalogue is off or the app is unknown (404). */
   app(slug: string): Promise<PublicApp | null> {
     return request<PublicApp>(this.fetchFn, `${this.cfg.gatewayUrl}/v1/public/apps/${encodeURIComponent(slug)}`, { nullOn: [404] });
+  }
+
+  /**
+   * The model's context window for the key's workspace: the LARGEST window
+   * any endpoint the workspace may use states, from the gateway's endpoint
+   * list (Roland 2026-11-27: the largest, not the smallest, so Claude Code
+   * is not held to one small endpoint). When no endpoint states one, the
+   * model's own figure (``context_length`` on the model answer). Null when
+   * the gateway knows neither or does not list the model.
+   */
+  async modelContext(key: string, model: string): Promise<number | null> {
+    const path = model.split('/').map(encodeURIComponent).join('/');
+    const ok = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n > 0;
+    const list = await request<{ data?: { endpoints?: { context_length?: unknown }[] } }>(
+      this.fetchFn, `${this.cfg.gatewayUrl}/v1/models/${path}/endpoints`, { token: key, nullOn: [401, 403, 404], timeoutMs: WINDOW_TIMEOUT_MS },
+    );
+    const known = (list?.data?.endpoints ?? []).map((e) => e.context_length).filter(ok);
+    if (known.length) {
+      const largest = Math.max(...known);
+      const smallest = Math.min(...known);
+      if (smallest < largest) this.onNote?.(`${model} is served at ${largest} tokens of context, but at ${smallest} on one endpoint your workspace may use; a very long chat that lands there is refused.`);
+      return largest;
+    }
+    const m = await request<{ context_length?: unknown }>(this.fetchFn, `${this.cfg.gatewayUrl}/v1/models/${path}`, { token: key, nullOn: [401, 403, 404], timeoutMs: WINDOW_TIMEOUT_MS });
+    return ok(m?.context_length) ? m.context_length : null;
   }
 
   /** Whether a key still works, and for which workspace. Null when it does not. */

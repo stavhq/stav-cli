@@ -25,6 +25,12 @@ export interface LaunchContext {
   key: string;
   /** A model id already checked against MODEL_RE, or null for the app's own default. */
   model: string | null;
+  /**
+   * The model's context window in tokens for this key's workspace (the
+   * largest any of its serving endpoints states), when the adapter asked
+   * for it and Stav knew it.
+   */
+  contextWindow?: number | null;
 }
 
 export interface LaunchPlan {
@@ -48,9 +54,30 @@ export interface Adapter {
   program: string;
   /** The smallest key scopes the app needs (DECIDE-APPS-N). */
   scopes: readonly string[];
+  /** Whether the launch should read the model's context window for this model. */
+  wantsContextWindow?(model: string | null): boolean;
   plan(ctx: LaunchContext): LaunchPlan;
   /** Settings on this machine that would override the launch, as a message. */
   conflicts?(home?: string, cwd?: string): Promise<string | null>;
+}
+
+/**
+ * A model Claude Code knows by name brings its own window, and for one of
+ * those CLAUDE_CODE_MAX_CONTEXT_TOKENS is ignored unless compaction is off.
+ * A bare claude-* id or an anthropic/claude-* id is left alone.
+ */
+function claudeKnows(model: string): boolean {
+  return /^(anthropic\/)?claude-/.test(model);
+}
+
+/**
+ * Whether Claude Code should be told this model's window: a model it does
+ * not know, and not "auto" or an @workspace/router (the endpoint list then
+ * spans every model the Router may pick, and the largest is not the one
+ * served).
+ */
+function claudeNeedsWindow(model: string | null): model is string {
+  return model !== null && model !== 'auto' && !model.startsWith('@') && !claudeKnows(model);
 }
 
 /** A model id as the gateway takes it; mirrors launch_recipes.MODEL_RE. */
@@ -62,7 +89,8 @@ const claudeCode: Adapter = {
   displayName: 'Claude Code',
   program: 'claude',
   scopes: ['inference:messages'],
-  plan({ gatewayUrl, key, model }) {
+  wantsContextWindow: claudeNeedsWindow,
+  plan({ gatewayUrl, key, model, contextWindow }) {
     // Claude Code adds /v1 itself: the base URL is the origin. AUTH_TOKEN is
     // sent as a Bearer with no approval prompt; API_KEY would ask once, and
     // both together are ambiguous, so API_KEY is removed.
@@ -74,7 +102,21 @@ const claudeCode: Adapter = {
       env.ANTHROPIC_MODEL = model;
       env.ANTHROPIC_SMALL_FAST_MODEL = model;
       env.ANTHROPIC_DEFAULT_HAIKU_MODEL = model;
+      // Claude Code does not know a non-Claude model's window and assumes
+      // 200k. The real one lets it compact at the right point.
+      if (contextWindow && claudeNeedsWindow(model)) env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(contextWindow);
     }
+    // A window from the person's own shell (another gateway, another model)
+    // must never reach a Stav launch: with none from Stav, whatever the
+    // model, Claude Code uses its own figure.
+    const unsetWindow = !env.CLAUDE_CODE_MAX_CONTEXT_TOKENS ? ['CLAUDE_CODE_MAX_CONTEXT_TOKENS'] : [];
+    // The preview runs before the key exists, so the window is not known
+    // yet (contextWindow undefined): it is named, not given.
+    const describeWindow = env.CLAUDE_CODE_MAX_CONTEXT_TOKENS
+      ? [`CLAUDE_CODE_MAX_CONTEXT_TOKENS=${env.CLAUDE_CODE_MAX_CONTEXT_TOKENS} (the model's context window in your workspace)`]
+      : contextWindow === undefined && claudeNeedsWindow(model)
+        ? ["CLAUDE_CODE_MAX_CONTEXT_TOKENS=<the model's largest context window in your workspace, read from Stav; a long chat then sends more tokens per turn before it is compacted>"]
+        : [];
     return {
       program: 'claude',
       args: [],
@@ -84,11 +126,13 @@ const claudeCode: Adapter = {
         'ANTHROPIC_API_KEY',
         'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
         'ANTHROPIC_BEDROCK_BASE_URL', 'ANTHROPIC_VERTEX_BASE_URL', 'ANTHROPIC_FOUNDRY_BASE_URL',
+        ...unsetWindow,
       ],
       describe: [
         `ANTHROPIC_BASE_URL=${gatewayUrl}`,
         'ANTHROPIC_AUTH_TOKEN=<the key, in the environment only>',
         model ? `model ${model}` : "Claude Code's own default model",
+        ...describeWindow,
       ],
     };
   },

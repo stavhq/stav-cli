@@ -29,10 +29,37 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+# Two jobs. "test" runs the tests with read-only permissions. "release" has
+# the write and OIDC permissions; it installs with --ignore-scripts, and the
+# checkout keeps no token on disk: the token is given to the two git pushes
+# only. So a bad dependency's install script never runs, and no step finds a
+# push token on disk. The release job still runs the TypeScript compiler (npm
+# run build, and the prepack of npm stage publish), so the 2FA approval of the
+# staged version stays the last check: approve only what this run staged.
+
 jobs:
+  test:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "26"
+
+      - name: Install, check and test
+        run: |
+          npm ci --ignore-scripts
+          npx tsc --noEmit
+          npm test
+
   release:
     # Releases come from main only. Trusted publishing works on
     # GitHub-hosted runners only.
+    needs: test
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -40,6 +67,8 @@ jobs:
       id-token: write   # npm trusted publishing (OIDC)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
@@ -72,11 +101,9 @@ jobs:
             exit 1
           fi
 
-      - name: Install, check and test
+      - name: Install and build
         run: |
-          npm ci
-          npx tsc --noEmit
-          npm test
+          npm ci --ignore-scripts
           npm run build
 
       # The tag goes first: a re-run then refuses this version, so it is
@@ -85,9 +112,11 @@ jobs:
         id: tag
         env:
           V: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           git tag "v$V"
-          git push origin "v$V"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c http.https://github.com/.extraheader="$auth" push origin "v$V"
 
       - name: Stage on npm
         # prepack builds dist/ again. Provenance comes with trusted publishing.
@@ -98,14 +127,18 @@ jobs:
         if: failure() && steps.tag.outcome == 'success'
         env:
           V: ${{ steps.version.outputs.version }}
-        run: git push origin ":refs/tags/v$V" || true
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c http.https://github.com/.extraheader="$auth" push origin ":refs/tags/v$V" || true
 
       - name: Summary
         env:
           V: ${{ steps.version.outputs.version }}
+          N: ${{ steps.version.outputs.name }}
         run: |
           {
-            echo "### Staged ${{ steps.version.outputs.name }}@$V"
+            echo "### Staged $N@$V"
             echo
             echo "Not public yet. Approve it on npmjs.com → Staged Packages, or run \`npm stage approve <id>\` (2FA)."
           } >> "$GITHUB_STEP_SUMMARY"
