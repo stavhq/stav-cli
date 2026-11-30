@@ -5,9 +5,11 @@
  * default model. Everything that runs on the person's machine — the program,
  * its environment and its arguments — is here, reviewed and released with
  * the CLI. No adapter writes a file: Claude Code and Codex take everything
- * from the environment and the command line, and DeepSeek Harness reads a
+ * from the environment and the command line, DeepSeek Harness reads a
  * fixed overlay file shipped with the CLI (deepseek-harness.patch.yml) whose
- * values all come from the environment. The key goes only into the child's
+ * values all come from the environment, Kilo Code takes its whole
+ * provider from KILO_CONFIG_CONTENT, and the GitHub Copilot CLI from its
+ * COPILOT_PROVIDER_* variables. The key goes only into the child's
  * environment, never into its arguments or a file (R-20).
  *
  * adapters.json is byte-identical to the Stav API's
@@ -271,10 +273,182 @@ const deepseekHarness: Adapter = {
   },
 };
 
-export const ADAPTERS: readonly Adapter[] = [claudeCode, codex, deepseekHarness];
+/** The provider id the kilo-code adapter gives Stav; one only the CLI uses, so a "stav" block a person made from the guide never merges into it. */
+export const KILO_PROVIDER = 'stav-cli';
+
+/**
+ * The output cap Kilo Code sends as max_tokens on every call (limit.output).
+ * 16,384 is the value the app test proved; Stav lowers it to an endpoint's
+ * own cap and names that in X-Stav-Clamped-Params.
+ */
+export const KILO_MAX_OUTPUT = 16_384;
+
+/**
+ * The context window given for auto, a Router, or a model Stav knows no
+ * window for. Kilo Code compacts by it; 128,000 fits the smaller models a
+ * Router may pick.
+ */
+export const KILO_DEFAULT_CONTEXT = 128_000;
+
+const kiloCode: Adapter = {
+  name: 'kilo-code',
+  apps: ['kilo-code'],
+  displayName: 'Kilo Code',
+  program: 'kilo',
+  scopes: ['inference:chat'],
+  wantsContextWindow: namedModel,
+  plan({ gatewayUrl, key, model, contextWindow }) {
+    // Kilo Code merges KILO_CONFIG_CONTENT after the global and the project
+    // config files, and resolves {env:} in it (checked with Kilo Code
+    // 7.8.40), so the whole provider is given in the environment and no file
+    // is written. The key itself is only in STAV_KILO_API_KEY, a name no
+    // other tool uses. enabled_providers replaces any list the person has,
+    // so for this run Stav is the only provider: an agent or small_model in
+    // their config set to another provider fails instead of going there.
+    // With no model, "auto" (the workspace's default Router), never Kilo's
+    // own cloud default.
+    const base = `${gatewayUrl}/v1`;
+    const id = model ?? 'auto';
+    const ref = `${KILO_PROVIDER}/${id}`;
+    const window = contextWindow && namedModel(model) ? contextWindow : KILO_DEFAULT_CONTEXT;
+    // The config files merge deep, so a "stav-cli" block in the person's own
+    // config keeps every key this one does not set. The SDK and the address
+    // are therefore set at both levels Kilo Code reads them from (provider and
+    // model); options.baseURL wins over both. Headers from such a block still
+    // reach Stav, never anywhere else. Only a Kilo organisation's console
+    // config and MDM-managed config merge after KILO_CONFIG_CONTENT; those are
+    // set by the person's administrator and are meant to win.
+    const sdk = '@ai-sdk/openai-compatible';
+    const config = {
+      model: ref,
+      small_model: ref,
+      enabled_providers: [KILO_PROVIDER],
+      provider: {
+        [KILO_PROVIDER]: {
+          npm: sdk,
+          api: base,
+          name: 'Stav',
+          options: { apiKey: '{env:STAV_KILO_API_KEY}', baseURL: base },
+          models: {
+            [id]: { name: id, provider: { npm: sdk, api: base }, limit: { context: window, output: KILO_MAX_OUTPUT } },
+          },
+        },
+      },
+    };
+    // undefined: the preview, before the key exists; null: read, and Stav knows none.
+    const describeWindow = contextWindow && namedModel(model)
+      ? `a context window of ${contextWindow} tokens (the model's in your workspace)`
+      : contextWindow === undefined && namedModel(model)
+        ? "the model's largest context window in your workspace, read from Stav"
+        : `a context window of ${KILO_DEFAULT_CONTEXT} tokens (Kilo Code compacts the chat by it)`;
+    return {
+      program: 'kilo',
+      args: [],
+      env: {
+        STAV_KILO_API_KEY: key,
+        KILO_CONFIG_CONTENT: JSON.stringify(config),
+        // Usage data to Kilo, and session uploads to Kilo's cloud when signed in.
+        KILO_TELEMETRY_LEVEL: 'off',
+        KILO_DISABLE_SESSION_INGEST: '1',
+        KILO_DISABLE_SHARE: '1',
+      },
+      unset: [],
+      describe: [
+        `Kilo Code with a "${KILO_PROVIDER}" provider at ${base} as its only provider, for this run only (your ~/.config/kilo is not changed)`,
+        'STAV_KILO_API_KEY=<the key, in the environment only>',
+        model ? `model ${model}` : "model auto (your workspace's default Router)",
+        describeWindow,
+        `at most ${KILO_MAX_OUTPUT} output tokens per call`,
+        'KILO_TELEMETRY_LEVEL=off, KILO_DISABLE_SESSION_INGEST=1, KILO_DISABLE_SHARE=1 (no usage data or session uploads to Kilo)',
+        'note: Kilo Code runs commands and edits files. It asks before most shell commands, unless your Kilo config allows them (Kilo writes bash: allow into a config file that existed before its first start)',
+        'an agent in your Kilo config with a model of its own stops with "Model not found" for this run: Stav is the only provider',
+        'run one task without the chat screen after --, for example: stav launch kilo-code -- run "fix the failing test". kilo run refuses the shell commands it would ask about; add --auto after run to allow them without asking',
+      ],
+    };
+  },
+};
+
+/**
+ * The name the github-copilot adapter gives the CLI for "auto" or a Router.
+ * The Copilot CLI keeps the name "auto" for GitHub's own router and stops
+ * before it sends anything ("Auto is unavailable for this account"), so the
+ * Stav value goes in COPILOT_PROVIDER_WIRE_MODEL under another name.
+ */
+export const COPILOT_ROUTER_MODEL = 'stav-router';
+
+const githubCopilot: Adapter = {
+  name: 'github-copilot',
+  apps: ['github-copilot'],
+  displayName: 'GitHub Copilot CLI',
+  program: 'copilot',
+  scopes: ['inference:chat'],
+  plan({ gatewayUrl, key, model }) {
+    // Setting COPILOT_PROVIDER_BASE_URL switches the CLI to its own-provider
+    // mode: no GitHub sign-in, and a saved ~/.copilot/providers.json is
+    // ignored unless COPILOT_PROVIDERS_CONFIG names one (checked with the
+    // Copilot CLI 1.0.117, `copilot help environment`). Chat Completions with
+    // the openai type is the path the app test proved end to end. With no
+    // model, "auto" (the workspace's default Router), never a GitHub model.
+    const base = `${gatewayUrl}/v1`;
+    const id = model ?? 'auto';
+    const routed = !namedModel(id);
+    const env: Record<string, string> = {
+      COPILOT_PROVIDER_BASE_URL: base,
+      COPILOT_PROVIDER_TYPE: 'openai',
+      COPILOT_PROVIDER_WIRE_API: 'completions',
+      COPILOT_PROVIDER_API_KEY: key,
+      COPILOT_MODEL: routed ? COPILOT_ROUTER_MODEL : id,
+      // No GitHub sign-in, no telemetry to GitHub, no web tools, no GitHub
+      // MCP server, no auto-update: only model traffic leaves, to Stav.
+      COPILOT_OFFLINE: 'true',
+    };
+    if (routed) env.COPILOT_PROVIDER_WIRE_MODEL = id;
+    return {
+      program: 'copilot',
+      args: [],
+      env,
+      // Settings from the person's shell that would send this run, or the
+      // key, somewhere else: a providers file named here wins over the base
+      // URL, and a key command or bearer token wins over the key.
+      unset: [
+        'COPILOT_PROVIDERS_CONFIG',
+        'COPILOT_PROVIDER_API_KEY_COMMAND',
+        'COPILOT_PROVIDER_BEARER_TOKEN',
+        'COPILOT_PROVIDER_HEADERS',
+        'COPILOT_PROVIDER_TRANSPORT',
+        'COPILOT_PROVIDER_AZURE_API_VERSION',
+        'COPILOT_PROVIDER_MODEL_ID',
+        // Sizes and image support set for another provider's model.
+        'COPILOT_PROVIDER_MAX_PROMPT_TOKENS',
+        'COPILOT_PROVIDER_MAX_OUTPUT_TOKENS',
+        'COPILOT_PROVIDER_VISION',
+        // Approval turned off in the shell: the launch says it asks first.
+        'COPILOT_ALLOW_ALL',
+        ...(routed ? [] : ['COPILOT_PROVIDER_WIRE_MODEL']),
+      ],
+      describe: [
+        `the Copilot CLI with Stav at ${base} as its model provider, for this run only (no provider settings are written to ~/.copilot)`,
+        'COPILOT_PROVIDER_API_KEY=<the key, in the environment only>',
+        routed
+          ? `model ${id}${model ? '' : " (your workspace's default Router)"}, given to the CLI as ${COPILOT_ROUTER_MODEL}`
+          : `model ${id}`,
+        'COPILOT_OFFLINE=true (no GitHub sign-in, telemetry, web tools, GitHub MCP server or auto-update)',
+        'note: the Copilot CLI runs commands and edits files. It asks first unless you pass --allow-all-tools (COPILOT_ALLOW_ALL from your shell is removed for this run)',
+        'run one task without the chat screen after --, for example: stav launch github-copilot -- -p "fix the failing test". -p cannot ask, so it refuses edits and commands; add --allow-tool or --allow-all-tools after the task to allow them without asking',
+      ],
+    };
+  },
+};
+
+export const ADAPTERS: readonly Adapter[] = [claudeCode, codex, deepseekHarness, kiloCode, githubCopilot];
 
 /** Names a person may type for an app (DECIDE-APPS-P: `claude` → claude-code). */
-export const ALIASES: Readonly<Record<string, string>> = { claude: 'claude-code', dsh: 'deepseek-harness' };
+export const ALIASES: Readonly<Record<string, string>> = {
+  claude: 'claude-code',
+  dsh: 'deepseek-harness',
+  kilo: 'kilo-code',
+  copilot: 'github-copilot',
+};
 
 export function resolveApp(name: string): string {
   const n = name.trim().toLowerCase();

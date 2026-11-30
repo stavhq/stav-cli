@@ -8,6 +8,8 @@ needs, and starts the app pointed at Stav.
 npx @stav-ai/cli launch claude
 npx @stav-ai/cli launch codex --model zai-org/glm-5-2
 npx @stav-ai/cli launch dsh -- "run the tests"
+npx @stav-ai/cli launch kilo
+npx @stav-ai/cli launch copilot
 ```
 
 Always use the scoped name `@stav-ai/cli`. The unscoped `stav` package on npm
@@ -24,8 +26,10 @@ is not ours.
 | `stav apps` | The apps this CLI can launch |
 | `stav launch <app> [--model <id>] [--workspace <slug>] [--yes] [-- <app arguments>]` | Start an app on Stav |
 
-It launches **Claude Code** (`claude`), **Codex** (`codex`) and
-**DeepSeek Harness** (`dsh`). The app must already be installed.
+It launches **Claude Code** (`claude`), **Codex** (`codex`),
+**DeepSeek Harness** (`dsh`), **Kilo Code** (`kilo`) and the
+**GitHub Copilot CLI** (`copilot`). The app must
+already be installed.
 
 ## What `stav launch` does
 
@@ -36,7 +40,8 @@ It launches **Claude Code** (`claude`), **Codex** (`codex`) and
      refuses it and you are an owner or admin, a workspace key instead;
    - named for the app and you, marked with the app in your request log;
    - with only the scope the app needs (`inference:messages` for Claude Code,
-     `inference:chat` for Codex and DeepSeek Harness).
+     `inference:chat` for Codex, DeepSeek Harness, Kilo Code and the
+     GitHub Copilot CLI).
 4. Starts the app with the Stav gateway and the key in its environment.
    **No file is written.** Your `~/.claude` and `~/.codex/config.toml` are not
    changed. For a model Claude Code does not know, the CLI also tells it the
@@ -51,6 +56,32 @@ It launches **Claude Code** (`claude`), **Codex** (`codex`) and
    (`DSH_TELEMETRY_MODE=DISABLED`). DeepSeek Harness runs the commands the
    model writes without asking. Its own `SAFETY.md` says to run it in a
    container or a VM.
+
+   Kilo Code takes the whole Stav provider from the environment
+   (`KILO_CONFIG_CONTENT`, which it reads after its own config files). The
+   key is only in `STAV_KILO_API_KEY`. For this run Stav is Kilo Code's only
+   provider, and your `~/.config/kilo` is not changed. The CLI also turns off
+   Kilo Code's usage data and session uploads to Kilo
+   (`KILO_TELEMETRY_LEVEL=off`, `KILO_DISABLE_SESSION_INGEST=1`,
+   `KILO_DISABLE_SHARE=1`). It starts the chat screen; for one task without
+   it, give `run "<task>"` after `--`. `kilo run` cannot ask, so it refuses
+   the shell commands it would ask about: add `--auto` after `run` to let it
+   run them without asking.
+
+   The GitHub Copilot CLI takes Stav as its model provider from the
+   environment (`COPILOT_PROVIDER_BASE_URL` and `COPILOT_PROVIDER_API_KEY`).
+   It then needs no GitHub sign-in, and no provider settings are written to
+   `~/.copilot`. The
+   CLI also sets `COPILOT_OFFLINE=true`, so the Copilot CLI sends nothing to
+   GitHub: no sign-in, telemetry, web tools, GitHub MCP server or
+   auto-update. The Copilot CLI keeps the model name `auto` for GitHub's own
+   router, so for `auto` or a Router the CLI names the model `stav-router`
+   and sends the Stav value as `COPILOT_PROVIDER_WIRE_MODEL`. The Copilot CLI
+   asks before it runs a tool; the CLI removes `COPILOT_ALLOW_ALL` from your
+   shell for the run so that stays true. For one task without the chat
+   screen, give `-p "<task>"` after `--`. `-p` cannot ask, so it refuses
+   edits and commands: add `--allow-tool` or `--allow-all-tools` after the
+   task to allow them without asking.
 
 The key is kept in your operating system's keychain, or in a file only you
 can read when there is no keychain. Never in your project folder.

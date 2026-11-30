@@ -16,6 +16,16 @@
       "apps": [
         "deepseek-harness"
       ]
+    },
+    "kilo-code": {
+      "apps": [
+        "kilo-code"
+      ]
+    },
+    "github-copilot": {
+      "apps": [
+        "github-copilot"
+      ]
     }
   }
 }

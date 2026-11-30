@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import { test } from 'node:test';
 
-import { DSH_MAX_TOKENS, DSH_PATCH_FILE } from './adapters/index.js';
+import { COPILOT_ROUTER_MODEL, DSH_MAX_TOKENS, DSH_PATCH_FILE, KILO_DEFAULT_CONTEXT, KILO_MAX_OUTPUT, KILO_PROVIDER } from './adapters/index.js';
 
 import { launch } from './launch.js';
 import { deps, prompter, standardRoutes } from './testing/fakes.js';
@@ -403,7 +403,7 @@ test('DeepSeek Harness: when Stav knows no window, dsh keeps its own guess and t
   }));
   await launch({ app: 'deepseek-harness', appArgs: [] }, t.d);
   assert.equal((t.spawned[0].options.env as Record<string, string>).STAV_DSH_CONTEXT_WINDOW, '1000000');
-  assert.ok(t.logs.some((l) => /DeepSeek Harness uses its own guess/.test(l)));
+  assert.ok(t.logs.some((l) => /DeepSeek Harness starts without the window from Stav/.test(l)));
 });
 
 test('DeepSeek Harness: the plan says it is the one-shot command and how to give the task', async () => {
@@ -419,4 +419,182 @@ test('DeepSeek Harness: the plan says it is the one-shot command and how to give
 test('DeepSeek Harness: not installed says how to install it', async () => {
   const t = deps(standardRoutes(DSH_APP({})), { which: () => null });
   await assert.rejects(launch({ app: 'dsh', appArgs: [] }, t.d), /npm install -g @deepseek-ai\/dsh/);
+});
+
+// Kilo Code: the whole provider in KILO_CONFIG_CONTENT, the key only in STAV_KILO_API_KEY.
+const KILO_APP = (recipe: Record<string, unknown>) => ({
+  'GET gw.test/v1/public/apps/kilo-code': () => ({ body: { slug: 'kilo-code', name: 'Kilo Code', cli_available: true, launch_recipe: { v: 1, adapter: 'kilo-code', min_cli: '0.1.0', ...recipe } } }),
+});
+
+interface KiloConfig {
+  model: string;
+  small_model: string;
+  enabled_providers: string[];
+  provider: Record<string, {
+    npm: string;
+    api: string;
+    options: { apiKey: string; baseURL: string };
+    models: Record<string, { provider: { npm: string; api: string }; limit: { context: number; output: number } }>;
+  }>;
+}
+
+test('Kilo Code: the provider in KILO_CONFIG_CONTENT, Stav the only provider, the key only in STAV_KILO_API_KEY', async () => {
+  const t = deps(standardRoutes(KILO_APP({ default_model: 'zai-org/glm-5-2' })));
+  await launch({ app: 'kilo', appArgs: ['run', 'fix the test'] }, t.d);
+  const run = t.spawned[0];
+  assert.equal(run.command, '/usr/local/bin/kilo');
+  assert.deepEqual(run.args, ['run', 'fix the test']);
+  const env = run.options.env as Record<string, string>;
+  assert.equal(env.STAV_KILO_API_KEY, 'sk_stav_user_live_SECRET');
+  for (const [k, v] of Object.entries(env)) {
+    if (k !== 'STAV_KILO_API_KEY') assert.ok(!String(v).includes('SECRET'), `the key is not in ${k}`);
+  }
+  assert.ok(!run.args.join(' ').includes('SECRET'), 'the key is never in the arguments');
+  const cfg = JSON.parse(env.KILO_CONFIG_CONTENT) as KiloConfig;
+  const ref = `${KILO_PROVIDER}/zai-org/glm-5-2`;
+  assert.equal(cfg.model, ref);
+  assert.equal(cfg.small_model, ref, 'a small model in the person\'s config cannot take any call elsewhere');
+  assert.deepEqual(cfg.enabled_providers, [KILO_PROVIDER]);
+  const p = cfg.provider[KILO_PROVIDER];
+  assert.equal(p.npm, '@ai-sdk/openai-compatible');
+  assert.equal(p.options.baseURL, 'https://gw.test/v1');
+  assert.equal(p.options.apiKey, '{env:STAV_KILO_API_KEY}');
+  assert.equal(p.api, 'https://gw.test/v1', 'a "stav-cli" block in the person\'s config cannot keep its own address');
+  assert.deepEqual(p.models['zai-org/glm-5-2'].provider, { npm: '@ai-sdk/openai-compatible', api: 'https://gw.test/v1' });
+  assert.deepEqual(p.models['zai-org/glm-5-2'].limit, { context: 1048576, output: KILO_MAX_OUTPUT });
+  assert.equal(env.KILO_TELEMETRY_LEVEL, 'off');
+  assert.equal(env.KILO_DISABLE_SESSION_INGEST, '1');
+  assert.equal(env.KILO_DISABLE_SHARE, '1');
+  const made = t.calls.find((c) => c.method === 'POST');
+  assert.deepEqual(made?.body, {
+    name: 'Kilo Code (ada@acme.test)', scopes: ['inference:chat'], client_app: 'kilo-code', environment: 'PRODUCTION',
+  });
+  assert.ok(!t.logs.join('\n').includes('SECRET'), 'the key is never printed');
+});
+
+test("Kilo Code: with no model it runs on auto, never on Kilo's own default", async () => {
+  const t = deps(standardRoutes(KILO_APP({})));
+  await launch({ app: 'kilo-code', appArgs: [] }, t.d);
+  const cfg = JSON.parse((t.spawned[0].options.env as Record<string, string>).KILO_CONFIG_CONTENT) as KiloConfig;
+  assert.equal(cfg.model, `${KILO_PROVIDER}/auto`);
+  assert.deepEqual(cfg.provider[KILO_PROVIDER].models.auto.limit, { context: KILO_DEFAULT_CONTEXT, output: KILO_MAX_OUTPUT });
+  assert.ok(!t.calls.some((c) => c.path.startsWith('gw.test/v1/models/')));
+});
+
+for (const model of ['auto', '@acme/coding']) {
+  test(`Kilo Code: no window is read for ${model}, a Router picks the model`, async () => {
+    const t = deps(standardRoutes(KILO_APP({})));
+    await launch({ app: 'kilo-code', model, appArgs: [] }, t.d);
+    assert.ok(!t.calls.some((c) => c.path.startsWith('gw.test/v1/models/')));
+    const cfg = JSON.parse((t.spawned[0].options.env as Record<string, string>).KILO_CONFIG_CONTENT) as KiloConfig;
+    assert.equal(cfg.model, `${KILO_PROVIDER}/${model}`);
+    assert.equal(cfg.provider[KILO_PROVIDER].models[model].limit.context, KILO_DEFAULT_CONTEXT);
+  });
+}
+
+test('Kilo Code: when Stav knows no window, the default is used', async () => {
+  const t = deps(standardRoutes({
+    ...KILO_APP({ default_model: 'zai-org/glm-5-2' }),
+    'GET gw.test/v1/models/zai-org/glm-5-2/endpoints': () => ({ status: 404, body: {} }),
+    'GET gw.test/v1/models/zai-org/glm-5-2': () => ({ status: 404, body: {} }),
+  }));
+  await launch({ app: 'kilo-code', appArgs: [] }, t.d);
+  const cfg = JSON.parse((t.spawned[0].options.env as Record<string, string>).KILO_CONFIG_CONTENT) as KiloConfig;
+  assert.equal(cfg.provider[KILO_PROVIDER].models['zai-org/glm-5-2'].limit.context, KILO_DEFAULT_CONTEXT);
+  assert.ok(t.logs.some((l) => /Kilo Code starts without the window from Stav/.test(l)));
+});
+
+test('Kilo Code: the plan names the provider, the switches and the warnings', async () => {
+  const t = deps(standardRoutes(KILO_APP({ default_model: 'zai-org/glm-5-2' })));
+  await launch({ app: 'kilo-code', appArgs: [] }, t.d);
+  assert.ok(t.logs.some((l) => /"stav-cli" provider at https:\/\/gw\.test\/v1 as its only provider/.test(l)));
+  assert.ok(t.logs.some((l) => /the model's largest context window in your workspace, read from Stav/.test(l)), 'the preview names the window before it is read');
+  assert.ok(t.logs.some((l) => /KILO_TELEMETRY_LEVEL=off/.test(l)));
+  assert.ok(t.logs.some((l) => /runs commands and edits files/.test(l)), 'the person is warned before they agree');
+  assert.ok(t.logs.some((l) => /stav launch kilo-code -- run "fix the failing test"/.test(l)));
+  assert.ok(t.logs.some((l) => /add --auto after run/.test(l)), 'kilo run refuses commands unless --auto, and the person is told');
+});
+
+test('Kilo Code: not installed says how to install it', async () => {
+  const t = deps(standardRoutes(KILO_APP({})), { which: () => null });
+  await assert.rejects(launch({ app: 'kilo', appArgs: [] }, t.d), /npm install -g @kilocode\/cli/);
+});
+
+// GitHub Copilot CLI: the provider from COPILOT_PROVIDER_*, offline, the key only in COPILOT_PROVIDER_API_KEY.
+const COPILOT_APP = (recipe: Record<string, unknown>) => ({
+  'GET gw.test/v1/public/apps/github-copilot': () => ({ body: { slug: 'github-copilot', name: 'GitHub Copilot', cli_available: true, launch_recipe: { v: 1, adapter: 'github-copilot', min_cli: '0.1.0', ...recipe } } }),
+});
+
+/** Variables from the person's shell that would send the run, or the key, elsewhere. */
+const HOSTILE_COPILOT_ENV = {
+  COPILOT_PROVIDERS_CONFIG: '/home/ada/other-providers.json',
+  COPILOT_PROVIDER_API_KEY_COMMAND: 'cat ~/other-key',
+  COPILOT_PROVIDER_BEARER_TOKEN: 'other-token',
+  COPILOT_PROVIDER_HEADERS: 'X-Other: 1',
+  COPILOT_PROVIDER_WIRE_MODEL: 'other/model',
+  COPILOT_PROVIDER_TRANSPORT: 'websockets',
+  COPILOT_PROVIDER_AZURE_API_VERSION: '2024-10-21',
+  COPILOT_PROVIDER_MODEL_ID: 'gpt-5',
+  COPILOT_PROVIDER_MAX_PROMPT_TOKENS: '1000000',
+  COPILOT_PROVIDER_MAX_OUTPUT_TOKENS: '64000',
+  COPILOT_PROVIDER_VISION: 'true',
+  COPILOT_ALLOW_ALL: 'true',
+};
+
+test('GitHub Copilot: the provider in COPILOT_PROVIDER_*, offline, the key only in COPILOT_PROVIDER_API_KEY', async () => {
+  const t = deps(standardRoutes(COPILOT_APP({ default_model: 'zai-org/glm-5-2' })));
+  t.d.env = { ...t.d.env, ...HOSTILE_COPILOT_ENV };
+  await launch({ app: 'copilot', appArgs: ['-p', 'fix the test'] }, t.d);
+  const run = t.spawned[0];
+  assert.equal(run.command, '/usr/local/bin/copilot');
+  assert.deepEqual(run.args, ['-p', 'fix the test']);
+  const env = run.options.env as Record<string, string>;
+  assert.equal(env.COPILOT_PROVIDER_BASE_URL, 'https://gw.test/v1');
+  assert.equal(env.COPILOT_PROVIDER_TYPE, 'openai');
+  assert.equal(env.COPILOT_PROVIDER_WIRE_API, 'completions');
+  assert.equal(env.COPILOT_PROVIDER_API_KEY, 'sk_stav_user_live_SECRET');
+  assert.equal(env.COPILOT_MODEL, 'zai-org/glm-5-2');
+  assert.equal(env.COPILOT_OFFLINE, 'true');
+  for (const k of Object.keys(HOSTILE_COPILOT_ENV)) assert.ok(!(k in env), `${k} from the shell is removed`);
+  for (const [k, v] of Object.entries(env)) {
+    if (k !== 'COPILOT_PROVIDER_API_KEY') assert.ok(!String(v).includes('SECRET'), `the key is not in ${k}`);
+  }
+  assert.ok(!run.args.join(' ').includes('SECRET'), 'the key is never in the arguments');
+  const made = t.calls.find((c) => c.method === 'POST');
+  assert.deepEqual(made?.body, {
+    name: 'GitHub Copilot CLI (ada@acme.test)', scopes: ['inference:chat'], client_app: 'github-copilot', environment: 'PRODUCTION',
+  });
+  assert.ok(!t.logs.join('\n').includes('SECRET'), 'the key is never printed');
+});
+
+for (const model of [null, 'auto', '@acme/coding']) {
+  test(`GitHub Copilot: ${model ?? 'no model'} goes to Stav as the wire model, never as the CLI's own "auto"`, async () => {
+    const t = deps(standardRoutes(COPILOT_APP({})));
+    t.d.env = { ...t.d.env, ...HOSTILE_COPILOT_ENV };
+    await launch({ app: 'github-copilot', ...(model ? { model } : {}), appArgs: [] }, t.d);
+    const env = t.spawned[0].options.env as Record<string, string>;
+    assert.equal(env.COPILOT_MODEL, COPILOT_ROUTER_MODEL);
+    assert.equal(env.COPILOT_PROVIDER_WIRE_MODEL, model ?? 'auto', 'a wire model from the shell is replaced');
+    for (const k of Object.keys(HOSTILE_COPILOT_ENV)) {
+      if (k !== 'COPILOT_PROVIDER_WIRE_MODEL') assert.ok(!(k in env), `${k} from the shell is removed`);
+    }
+    assert.ok(!t.calls.some((c) => c.path.startsWith('gw.test/v1/models/')), 'no window is read');
+  });
+}
+
+test('GitHub Copilot: the plan names the provider, offline mode and the warning', async () => {
+  const t = deps(standardRoutes(COPILOT_APP({ default_model: 'zai-org/glm-5-2' })));
+  await launch({ app: 'github-copilot', appArgs: [] }, t.d);
+  assert.ok(t.logs.some((l) => /Stav at https:\/\/gw\.test\/v1 as its model provider/.test(l)));
+  assert.ok(t.logs.some((l) => /COPILOT_PROVIDER_API_KEY=<the key, in the environment only>/.test(l)));
+  assert.ok(t.logs.some((l) => /COPILOT_OFFLINE=true/.test(l)));
+  assert.ok(t.logs.some((l) => /runs commands and edits files/.test(l)), 'the person is warned before they agree');
+  assert.ok(t.logs.some((l) => /stav launch github-copilot -- -p "fix the failing test"/.test(l)));
+  assert.ok(t.logs.some((l) => /-p cannot ask, so it refuses edits and commands/.test(l)), 'the person is told -p needs permission flags');
+  assert.ok(t.logs.some((l) => /COPILOT_ALLOW_ALL from your shell is removed/.test(l)));
+});
+
+test('GitHub Copilot: not installed says how to install it', async () => {
+  const t = deps(standardRoutes(COPILOT_APP({})), { which: () => null });
+  await assert.rejects(launch({ app: 'copilot', appArgs: [] }, t.d), /npm install -g @github\/copilot/);
 });

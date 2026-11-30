@@ -46,6 +46,8 @@ Examples:
   stav launch claude
   stav launch codex --model zai-org/glm-5-2
   stav launch dsh -- "run the tests"
+  stav launch kilo
+  stav launch copilot -- -p "fix the failing test"
 `;
 
 // Every line goes through terminalText: much of it is text from the Stav API.

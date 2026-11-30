@@ -55,6 +55,8 @@ export const INSTALL_HINT: Readonly<Record<string, string>> = {
   claude: 'npm install -g @anthropic-ai/claude-code',
   codex: 'npm install -g @openai/codex',
   dsh: 'npm install -g @deepseek-ai/dsh',
+  kilo: 'npm install -g @kilocode/cli',
+  copilot: 'npm install -g @github/copilot',
 };
 
 interface StoredKey {
@@ -304,10 +306,10 @@ async function readContextWindow(plan: Plan, key: string, d: Deps): Promise<numb
     stav.onNote = d.log;
     n = await stav.modelContext(key, plan.model);
   } catch (err) {
-    d.log(`Could not read the context window of ${plan.model} (${err instanceof Error ? err.message : String(err)}); ${plan.adapter.displayName} uses its own guess.`);
+    d.log(`Could not read the context window of ${plan.model} (${err instanceof Error ? err.message : String(err)}); ${plan.adapter.displayName} starts without the window from Stav (see the plan above for what it uses).`);
     return null;
   }
-  if (n === null) d.log(`Stav does not know the context window of ${plan.model} for your workspace; ${plan.adapter.displayName} uses its own guess.`);
+  if (n === null) d.log(`Stav does not know the context window of ${plan.model} for your workspace; ${plan.adapter.displayName} starts without the window from Stav (see the plan above for what it uses).`);
   return n;
 }
 
