@@ -48,6 +48,7 @@ Examples:
   stav launch dsh -- "run the tests"
   stav launch kilo
   stav launch copilot -- -p "fix the failing test"
+  stav launch pi
 `;
 
 // Every line goes through terminalText: much of it is text from the Stav API.

@@ -51,13 +51,19 @@ export interface Deps {
   cwd?: string;
 }
 
-export const INSTALL_HINT: Readonly<Record<string, string>> = {
-  claude: 'npm install -g @anthropic-ai/claude-code',
-  codex: 'npm install -g @openai/codex',
-  dsh: 'npm install -g @deepseek-ai/dsh',
-  kilo: 'npm install -g @kilocode/cli',
-  copilot: 'npm install -g @github/copilot',
+/** The npm package that installs each app's program. */
+export const INSTALL_PACKAGE: Readonly<Record<string, string>> = {
+  claude: '@anthropic-ai/claude-code',
+  codex: '@openai/codex',
+  dsh: '@deepseek-ai/dsh',
+  kilo: '@kilocode/cli',
+  copilot: '@github/copilot',
+  pi: '@earendil-works/pi-coding-agent',
 };
+
+export const INSTALL_HINT: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(INSTALL_PACKAGE).map(([program, pkg]) => [program, `npm install -g ${pkg}`]),
+);
 
 interface StoredKey {
   id: string;
@@ -81,10 +87,22 @@ interface Plan {
   rememberWorkspace?: boolean;
   /** Who the saved key belongs to on this machine. */
   person?: string;
+  /** The app was installed by this run, on the person's yes. */
+  installed?: boolean;
   token?: string;
 }
 
+/**
+ * Everything that can refuse runs first; only then, if the app is missing,
+ * is the install offered, so a yes never installs an app for a launch that
+ * would be refused anyway.
+ */
 export async function planLaunch(opts: LaunchOptions, d: Deps): Promise<Plan> {
+  const plan = await checkLaunch(opts, d);
+  return plan.programPath ? (plan as Plan) : { ...plan, programPath: await offerInstall(plan.adapter, opts, d), installed: true };
+}
+
+async function checkLaunch(opts: LaunchOptions, d: Deps): Promise<Omit<Plan, 'programPath'> & { programPath: string | null }> {
   if (d.platform === 'win32') {
     throw new StavError('The Stav CLI does not launch apps on Windows yet. Use WSL, or set the app up by hand: https://stav.ai/apps', 'unsupported_platform');
   }
@@ -102,10 +120,7 @@ export async function planLaunch(opts: LaunchOptions, d: Deps): Promise<Plan> {
   }
 
   const programPath = d.which(adapter.program);
-  if (!programPath) {
-    throw new StavError(`${adapter.displayName} is not installed. Install it with: ${INSTALL_HINT[adapter.program] ?? adapter.program}`, 'not_installed');
-  }
-  const conflict = adapter.conflicts ? await adapter.conflicts(d.env.HOME, d.cwd) : null;
+  const conflict = adapter.conflicts ? await adapter.conflicts(d.env.HOME, d.cwd, d.env, opts.appArgs ?? []) : null;
   if (conflict) throw new StavError(conflict, 'settings_conflict');
 
   // A key in the environment: no sign-in, no key made (B.9).
@@ -153,6 +168,35 @@ export async function planLaunch(opts: LaunchOptions, d: Deps): Promise<Plan> {
     adapter, slug, model, programPath, workspace, rememberWorkspace, person, token,
     key: { create: true, orWorkspaceKey, name: `${adapter.displayName} (${me.email})` },
   };
+}
+
+/**
+ * The app is not on PATH. In a terminal, offer to install it with npm and
+ * do so only on a yes; otherwise refuse and say the command. --yes never
+ * installs: it answers the key question, and a global install is a
+ * different thing to agree to. Returns the program's path once installed.
+ */
+async function offerInstall(adapter: Adapter, opts: LaunchOptions, d: Deps): Promise<string> {
+  const pkg = INSTALL_PACKAGE[adapter.program];
+  const hint = INSTALL_HINT[adapter.program] ?? adapter.program;
+  const refuse = (text = `${adapter.displayName} is not installed. Install it with: ${hint}`) => new StavError(text, 'not_installed');
+  const npm = pkg ? d.which('npm') : null;
+  if (!pkg || !npm || !d.prompter.interactive || opts.yes) throw refuse();
+  if (!(await confirm(d.prompter, `${adapter.displayName} is not installed. Install it now with ${hint}?`))) throw refuse();
+  // An argv array and no shell, like the app itself.
+  // npm runs the package's install scripts: they get no STAV_* variable,
+  // so a key in STAV_API_KEY never reaches them.
+  const env = Object.fromEntries(Object.entries(d.env).filter(([k]) => !k.toUpperCase().startsWith('STAV_')));
+  const code = await d.spawn(npm, ['install', '-g', pkg], { stdio: 'inherit', env, shell: false });
+  if (code !== 0) {
+    throw new StavError(`npm could not install ${adapter.displayName} (exit code ${code}). Install it yourself with: ${hint}`, 'install_failed');
+  }
+  const installed = d.which(adapter.program);
+  if (!installed) {
+    throw refuse(`${adapter.displayName} was installed, but "${adapter.program}" is not on your PATH. Open a new terminal, or add npm's global bin folder (npm prefix -g) to PATH, then run this again.`);
+  }
+  d.log(`Installed ${adapter.displayName}.`);
+  return installed;
 }
 
 function checkLaunchable(app: PublicApp | null, adapter: Adapter, slug: string): void {
@@ -277,7 +321,7 @@ export async function launch(opts: LaunchOptions, d: Deps): Promise<number> {
     if (!d.prompter.interactive) {
       if (changes) throw new StavError('This makes an API key. Run it in a terminal, or add --yes.', 'confirm_required');
     } else if (!(await confirm(d.prompter, changes ? 'Go ahead?' : 'Start it?'))) {
-      d.log('Nothing was changed.');
+      d.log(plan.installed ? `No key was made, and ${plan.adapter.displayName} was not started. It stays installed.` : 'Nothing was changed.');
       return 1;
     }
   }

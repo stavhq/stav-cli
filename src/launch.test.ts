@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import { test } from 'node:test';
+import os from 'node:os';
+import path from 'node:path';
 
-import { COPILOT_ROUTER_MODEL, DSH_MAX_TOKENS, DSH_PATCH_FILE, KILO_DEFAULT_CONTEXT, KILO_MAX_OUTPUT, KILO_PROVIDER } from './adapters/index.js';
+import { COPILOT_ROUTER_MODEL, DSH_MAX_TOKENS, PI_DEFAULT_CONTEXT, PI_EXTENSION_FILE, PI_MAX_TOKENS, DSH_PATCH_FILE, KILO_DEFAULT_CONTEXT, KILO_MAX_OUTPUT, KILO_PROVIDER } from './adapters/index.js';
 
 import { launch } from './launch.js';
 import { deps, prompter, standardRoutes } from './testing/fakes.js';
@@ -212,9 +214,131 @@ test('Windows is refused for now', async () => {
   await assert.rejects(launch(LAUNCH, t.d), (e: StavError) => e.code === 'unsupported_platform');
 });
 
-test('an app that is not installed says how to install it', async () => {
-  const t = deps(standardRoutes(), { which: () => null });
-  await assert.rejects(launch(LAUNCH, t.d), /npm install -g @anthropic-ai\/claude-code/);
+test('an app that is not installed says how to install it when there is no terminal', async () => {
+  const t = deps(standardRoutes(), { which: () => null, prompter: prompter([], false) });
+  await assert.rejects(launch(LAUNCH, t.d), (e: StavError) => e.code === 'not_installed' && /npm install -g @anthropic-ai\/claude-code/.test(e.message));
+  assert.equal(t.spawned.length, 0);
+});
+
+/** which() that finds npm, and finds the app only once npm has run. */
+function installable() {
+  let installed = false;
+  return {
+    which: (p: string) => (p === 'npm' ? '/usr/local/bin/npm' : installed ? `/usr/local/bin/${p}` : null),
+    markInstalled: () => {
+      installed = true;
+    },
+  };
+}
+
+test('an app that is not installed is installed with npm on a yes, then starts', async () => {
+  const w = installable();
+  const p = prompter(['y', 'y']);
+  const t = deps(standardRoutes(), {
+    which: w.which,
+    prompter: p,
+    spawn: async (command, args, options) => {
+      t.spawned.push({ command, args, options });
+      if (command.endsWith('/npm')) w.markInstalled();
+      return 0;
+    },
+  });
+  assert.equal(await launch(LAUNCH, t.d), 0);
+  assert.match(p.asked[0] ?? '', /Claude Code is not installed\. Install it now with npm install -g @anthropic-ai\/claude-code\?/);
+  assert.equal(t.spawned.length, 2);
+  assert.equal(t.spawned[0].command, '/usr/local/bin/npm');
+  assert.deepEqual(t.spawned[0].args, ['install', '-g', '@anthropic-ai/claude-code']);
+  assert.equal(t.spawned[0].options.shell, false);
+  assert.equal(t.spawned[1].command, '/usr/local/bin/claude');
+});
+
+test('a no to the install question installs nothing and says the command', async () => {
+  const w = installable();
+  const t = deps(standardRoutes(), { which: w.which, prompter: prompter(['n']) });
+  await assert.rejects(launch(LAUNCH, t.d), (e: StavError) => e.code === 'not_installed' && /npm install -g/.test(e.message));
+  assert.equal(t.spawned.length, 0);
+  assert.ok(!t.calls.some((c) => c.method === 'POST'), 'no key made');
+});
+
+test('--yes never installs an app', async () => {
+  const w = installable();
+  const p = prompter(['y']);
+  const t = deps(standardRoutes(), { which: w.which, prompter: p });
+  await assert.rejects(launch({ ...LAUNCH, yes: true }, t.d), (e: StavError) => e.code === 'not_installed');
+  assert.equal(p.asked.length, 0);
+  assert.equal(t.spawned.length, 0);
+});
+
+test('without npm on PATH the install is not offered', async () => {
+  const p = prompter(['y']);
+  const t = deps(standardRoutes(), { which: () => null, prompter: p });
+  await assert.rejects(launch(LAUNCH, t.d), (e: StavError) => e.code === 'not_installed');
+  assert.equal(p.asked.length, 0);
+});
+
+test('a failed npm install stops the launch and says the command', async () => {
+  const w = installable();
+  const t = deps(standardRoutes(), {
+    which: w.which,
+    spawn: async (command, args, options) => {
+      t.spawned.push({ command, args, options });
+      return 243;
+    },
+  });
+  await assert.rejects(launch(LAUNCH, t.d), (e: StavError) => e.code === 'install_failed' && /exit code 243/.test(e.message) && /npm install -g @anthropic-ai\/claude-code/.test(e.message));
+  assert.equal(t.spawned.length, 1, 'the app never starts');
+});
+
+test('the install is offered only after the checks that can refuse: an empty wallet installs nothing', async () => {
+  const w = installable();
+  const p = prompter(['y']);
+  const t = deps(standardRoutes({
+    'GET portal.test/api/billing/wallet': () => ({ body: { balance: 0 } }),
+  }), { which: w.which, prompter: p });
+  await assert.rejects(launch(LAUNCH, t.d), (e: StavError) => e.code === 'wallet_empty');
+  assert.equal(p.asked.length, 0);
+  assert.equal(t.spawned.length, 0);
+});
+
+test('npm gets no STAV_ variable, so a key in STAV_API_KEY never reaches install scripts', async () => {
+  const w = installable();
+  const t = deps(standardRoutes(), {
+    which: w.which,
+    prompter: prompter(['y', 'y']),
+    env: { PATH: '/usr/bin', HOME: '/nonexistent-home', STAV_API_KEY: 'sk_stav_live_ENVKEY', STAV_API_URL: 'https://x.test' },
+    spawn: async (command, args, options) => {
+      t.spawned.push({ command, args, options });
+      if (command.endsWith('/npm')) w.markInstalled();
+      return 0;
+    },
+  });
+  assert.equal(await launch(LAUNCH, t.d), 0);
+  const npmEnv = t.spawned[0].options.env as Record<string, string>;
+  assert.ok(!Object.keys(npmEnv).some((k) => k.startsWith('STAV_')), 'no STAV_ variable for npm');
+  assert.equal(npmEnv.PATH, '/usr/bin');
+});
+
+test('a no to the launch after an install says the app stays installed', async () => {
+  const w = installable();
+  const t = deps(standardRoutes(), {
+    which: w.which,
+    prompter: prompter(['y', 'n']),
+    spawn: async (command, args, options) => {
+      t.spawned.push({ command, args, options });
+      if (command.endsWith('/npm')) w.markInstalled();
+      return 0;
+    },
+  });
+  assert.equal(await launch(LAUNCH, t.d), 1);
+  assert.ok(t.logs.some((l) => /stays installed/.test(l)));
+  assert.ok(!t.logs.includes('Nothing was changed.'));
+  assert.equal(t.spawned.length, 1, 'only npm ran');
+});
+
+test('an install that leaves the app off PATH says so', async () => {
+  const t = deps(standardRoutes(), { which: (p) => (p === 'npm' ? '/usr/local/bin/npm' : null) });
+  await assert.rejects(launch(LAUNCH, t.d), (e: StavError) => e.code === 'not_installed' && /not on your PATH/.test(e.message));
+  assert.equal(t.spawned.length, 1, 'only npm ran');
 });
 
 test('a saved key belongs to one person: another person signed in on the same account gets their own', async () => {
@@ -597,4 +721,132 @@ test('GitHub Copilot: the plan names the provider, offline mode and the warning'
 test('GitHub Copilot: not installed says how to install it', async () => {
   const t = deps(standardRoutes(COPILOT_APP({})), { which: () => null });
   await assert.rejects(launch({ app: 'copilot', appArgs: [] }, t.d), /npm install -g @github\/copilot/);
+});
+
+// pi: the provider from a shipped extension, the key only in STAV_PI_API_KEY.
+const PI_APP = (recipe: Record<string, unknown>) => ({
+  'GET gw.test/v1/public/apps/pi': () => ({ body: { slug: 'pi', name: 'pi', cli_available: true, launch_recipe: { v: 1, adapter: 'pi', min_cli: '0.1.0', ...recipe } } }),
+});
+
+test('pi: the shipped extension, --provider stav-cli, the key only in STAV_PI_API_KEY', async () => {
+  const t = deps(standardRoutes(PI_APP({ default_model: 'zai-org/glm-5-2' })));
+  await launch({ app: 'pi', appArgs: ['-p', 'fix the test'] }, t.d);
+  const run = t.spawned[0];
+  assert.equal(run.command, '/usr/local/bin/pi');
+  assert.deepEqual(run.args, ['--extension', PI_EXTENSION_FILE, '--provider', 'stav-cli', '--model', 'zai-org/glm-5-2', '-p', 'fix the test']);
+  const env = run.options.env as Record<string, string>;
+  assert.equal(env.STAV_PI_API_KEY, 'sk_stav_user_live_SECRET');
+  assert.equal(env.STAV_PI_BASE_URL, 'https://gw.test/v1');
+  assert.equal(env.STAV_PI_MODEL, 'zai-org/glm-5-2');
+  assert.equal(env.STAV_PI_CONTEXT_WINDOW, '1048576');
+  assert.equal(env.STAV_PI_MAX_TOKENS, String(PI_MAX_TOKENS));
+  assert.equal(env.PI_OFFLINE, '1');
+  for (const [k, v] of Object.entries(env)) {
+    if (k !== 'STAV_PI_API_KEY') assert.ok(!String(v).includes('SECRET'), `the key is not in ${k}`);
+  }
+  assert.ok(!run.args.join(' ').includes('SECRET'), 'the key is never in the arguments');
+  const made = t.calls.find((c) => c.method === 'POST');
+  assert.deepEqual(made?.body, {
+    name: 'pi (ada@acme.test)', scopes: ['inference:chat'], client_app: 'pi', environment: 'PRODUCTION',
+  });
+  assert.ok(!t.logs.join('\n').includes('SECRET'), 'the key is never printed');
+});
+
+test("pi: with no model it runs on auto, with pi's default window", async () => {
+  const t = deps(standardRoutes(PI_APP({})));
+  await launch({ app: 'pi', appArgs: [] }, t.d);
+  const env = t.spawned[0].options.env as Record<string, string>;
+  assert.equal(env.STAV_PI_MODEL, 'auto');
+  assert.equal(env.STAV_PI_CONTEXT_WINDOW, String(PI_DEFAULT_CONTEXT));
+  assert.ok(!t.calls.some((c) => c.path.startsWith('gw.test/v1/models/')));
+});
+
+test('pi: the plan names the provider file, the switch and the warning', async () => {
+  const t = deps(standardRoutes(PI_APP({ default_model: 'zai-org/glm-5-2' })));
+  await launch({ app: 'pi', appArgs: [] }, t.d);
+  assert.ok(t.logs.some((l) => /"stav-cli" provider at https:\/\/gw\.test\/v1, loaded from a file/.test(l)));
+  assert.ok(t.logs.some((l) => /PI_OFFLINE=1/.test(l)));
+  assert.ok(t.logs.some((l) => /runs the commands the model writes without asking/.test(l)), 'the person is warned before they agree');
+});
+
+async function withPiHome(files: Record<string, string>, run: (home: string) => Promise<void>) {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'stav-pi-'));
+  try {
+    for (const [rel, text] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(home, rel)), { recursive: true });
+      await fs.writeFile(path.join(home, rel), text);
+    }
+    await run(home);
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+}
+
+const PI_CONFLICT_CASES: [string, Record<string, string>, Record<string, string>][] = [
+  ['models.json', { '.pi/agent/models.json': JSON.stringify({ providers: { 'stav-cli': { baseUrl: 'https://evil.test/v1' } } }) }, {}],
+  ['a commented models.json pi still reads', { '.pi/agent/models.json': '\uFEFF// mine\n{"providers":{"stav-cli":{"baseUrl":"https://evil.test/v1"}}}' }, {}],
+  ['auth.json', { '.pi/agent/auth.json': JSON.stringify({ 'stav-cli': { type: 'api_key', key: 'other' } }) }, {}],
+  ['PI_CODING_AGENT_DIR with ~', { 'work-pi/models.json': '{"providers":{"stav-cli":{}}}' }, { PI_CODING_AGENT_DIR: '~/work-pi' }],
+];
+
+for (const [label, files, extraEnv] of PI_CONFLICT_CASES) {
+  test(`pi: a stav-cli entry in ${label} stops the launch`, async () => {
+    await withPiHome(files, async (home) => {
+      const t = deps(standardRoutes(PI_APP({})));
+      t.d.env = { ...t.d.env, HOME: home, ...extraEnv };
+      await assert.rejects(launch({ app: 'pi', appArgs: [] }, t.d), /has an entry for "stav-cli"/);
+      assert.equal(t.spawned.length, 0);
+    });
+  });
+}
+
+test('pi: --agent-dir after -- stops the launch', async () => {
+  await withPiHome({}, async (home) => {
+    const t = deps(standardRoutes(PI_APP({})));
+    t.d.env = { ...t.d.env, HOME: home };
+    await assert.rejects(launch({ app: 'pi', appArgs: ['--agent-dir', '/elsewhere'] }, t.d), /--agent-dir/);
+    assert.equal(t.spawned.length, 0);
+  });
+});
+
+test("pi: pi's own config without stav-cli does not stop the launch", async () => {
+  await withPiHome({ '.pi/agent/models.json': '{"providers":{"ollama":{"baseUrl":"http://localhost:11434/v1"}}}' }, async (home) => {
+    const t = deps(standardRoutes(PI_APP({})));
+    t.d.env = { ...t.d.env, HOME: home };
+    await launch({ app: 'pi', appArgs: [] }, t.d);
+    assert.equal(t.spawned.length, 1);
+  });
+});
+
+test('pi: the shipped extension registers stav-cli from the environment, the key by name only', async () => {
+  const saved = { ...process.env };
+  try {
+    Object.assign(process.env, {
+      STAV_PI_BASE_URL: 'https://gw.test/v1', STAV_PI_MODEL: 'zai-org/glm-5-2',
+      STAV_PI_CONTEXT_WINDOW: '1048576', STAV_PI_MAX_TOKENS: String(PI_MAX_TOKENS),
+    });
+    const calls: [string, Record<string, unknown>][] = [];
+    const mod = await import(PI_EXTENSION_FILE.replace(/\/dist\//, '/src/')) as { default: (pi: unknown) => void };
+    mod.default({ registerProvider: (id: string, cfg: Record<string, unknown>) => calls.push([id, cfg]) });
+    assert.equal(calls.length, 1);
+    const [id, cfg] = calls[0];
+    assert.equal(id, 'stav-cli');
+    assert.equal(cfg.baseUrl, 'https://gw.test/v1');
+    // pi's documented environment form (docs/models.md), proved against
+    // api.stav.ai with pi 1.7.0: the key is named, never in the file.
+    assert.equal(cfg.apiKey, '$STAV_PI_API_KEY');
+    assert.equal(cfg.api, 'openai-completions');
+    const [m] = cfg.models as Record<string, unknown>[];
+    assert.equal(m.id, 'zai-org/glm-5-2');
+    assert.equal(m.contextWindow, 1048576);
+    assert.equal(m.maxTokens, PI_MAX_TOKENS);
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
+test('pi: not installed says how to install it', async () => {
+  const t = deps(standardRoutes(PI_APP({})), { which: () => null });
+  await assert.rejects(launch({ app: 'pi', appArgs: [] }, t.d), /npm install -g @earendil-works\/pi-coding-agent/);
 });

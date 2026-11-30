@@ -26,6 +26,11 @@
       "apps": [
         "github-copilot"
       ]
+    },
+    "pi": {
+      "apps": [
+        "pi"
+      ]
     }
   }
 }

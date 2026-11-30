@@ -8,8 +8,10 @@
  * from the environment and the command line, DeepSeek Harness reads a
  * fixed overlay file shipped with the CLI (deepseek-harness.patch.yml) whose
  * values all come from the environment, Kilo Code takes its whole
- * provider from KILO_CONFIG_CONTENT, and the GitHub Copilot CLI from its
- * COPILOT_PROVIDER_* variables. The key goes only into the child's
+ * provider from KILO_CONFIG_CONTENT, the GitHub Copilot CLI from its
+ * COPILOT_PROVIDER_* variables, and pi from a fixed provider extension
+ * shipped with the CLI (pi-stav-provider.js) whose values all come from the
+ * environment. The key goes only into the child's
  * environment, never into its arguments or a file (R-20).
  *
  * adapters.json is byte-identical to the Stav API's
@@ -62,8 +64,17 @@ export interface Adapter {
   /** Whether the launch should read the model's context window for this model. */
   wantsContextWindow?(model: string | null): boolean;
   plan(ctx: LaunchContext): LaunchPlan;
-  /** Settings on this machine that would override the launch, as a message. */
-  conflicts?(home?: string, cwd?: string): Promise<string | null>;
+  /**
+   * Settings on this machine that would override the launch, as a message.
+   * ``env`` is the person's environment and ``appArgs`` the arguments after
+   * ``--``, both as the child will get them.
+   */
+  conflicts?(
+    home?: string,
+    cwd?: string,
+    env?: Readonly<Record<string, string | undefined>>,
+    appArgs?: readonly string[],
+  ): Promise<string | null>;
 }
 
 /**
@@ -440,7 +451,101 @@ const githubCopilot: Adapter = {
   },
 };
 
-export const ADAPTERS: readonly Adapter[] = [claudeCode, codex, deepseekHarness, kiloCode, githubCopilot];
+/** The provider extension pi loads; built next to this module (npm run build copies it). */
+export const PI_EXTENSION_FILE = fileURLToPath(new URL('./pi-stav-provider.js', import.meta.url));
+
+/** The provider id the pi adapter registers; one only the CLI uses. */
+export const PI_PROVIDER = 'stav-cli';
+
+/** The output cap pi sends as max_completion_tokens (the value the app test proved). */
+export const PI_MAX_TOKENS = 16_384;
+
+/** The context window given for auto, a Router, or a model Stav knows none for (pi's own default). */
+export const PI_DEFAULT_CONTEXT = 128_000;
+
+const pi: Adapter = {
+  name: 'pi',
+  apps: ['pi'],
+  displayName: 'pi',
+  program: 'pi',
+  scopes: ['inference:chat'],
+  wantsContextWindow: namedModel,
+  plan({ gatewayUrl, key, model, contextWindow }) {
+    // pi reads a custom provider's base URL only from models.json, so the
+    // shipped extension registers a "stav-cli" provider from the STAV_PI_*
+    // variables (checked with pi 1.7.0). --provider is always given: Stav
+    // model ids contain "/", which pi reads as a provider otherwise. With no
+    // model, "auto" (the workspace's default Router), never pi's own default.
+    const base = `${gatewayUrl}/v1`;
+    const id = model ?? 'auto';
+    const window = contextWindow && namedModel(model) ? contextWindow : PI_DEFAULT_CONTEXT;
+    // undefined: the preview, before the key exists; null: read, and Stav knows none.
+    const describeWindow = contextWindow && namedModel(model)
+      ? `a context window of ${contextWindow} tokens (the model's in your workspace)`
+      : contextWindow === undefined && namedModel(model)
+        ? "the model's largest context window in your workspace, read from Stav"
+        : `a context window of ${PI_DEFAULT_CONTEXT} tokens (pi compacts the chat by it)`;
+    return {
+      program: 'pi',
+      args: ['--extension', PI_EXTENSION_FILE, '--provider', PI_PROVIDER, '--model', id],
+      env: {
+        STAV_PI_API_KEY: key,
+        STAV_PI_BASE_URL: base,
+        STAV_PI_MODEL: id,
+        STAV_PI_CONTEXT_WINDOW: String(window),
+        STAV_PI_MAX_TOKENS: String(PI_MAX_TOKENS),
+        // No model catalogue refresh or update check at pi.dev.
+        PI_OFFLINE: '1',
+      },
+      unset: [],
+      describe: [
+        `pi with a "${PI_PROVIDER}" provider at ${base}, loaded from a file that ships with the Stav CLI, for this run only (no provider settings are written to ~/.pi/agent)`,
+        'STAV_PI_API_KEY=<the key, in the environment only>',
+        model ? `model ${model}` : "model auto (your workspace's default Router)",
+        describeWindow,
+        `at most ${PI_MAX_TOKENS} output tokens per call`,
+        'PI_OFFLINE=1 (no model catalogue refresh or update check at pi.dev)',
+        'note: pi runs the commands the model writes without asking; run it in a folder or container where that is safe',
+        'run one task without the chat screen after --, for example: stav launch pi -- -p "fix the failing test"',
+      ],
+    };
+  },
+  async conflicts(home = os.homedir(), cwd = process.cwd(), env = process.env, appArgs = []) {
+    // A "stav-cli" entry in pi's own models.json is merged over the
+    // extension and could send the key to another address; a stored
+    // credential for it would replace the key. The check reads the folder pi
+    // will read. pi accepts comments and a BOM in these files (pi 1.7.0,
+    // model-config.js), so the provider id written out anywhere in them
+    // counts, parsed or not; an id spelled with JSON escapes is not caught.
+    // Not checked: extensions pi loads from <agent-dir>/extensions, from a
+    // trusted project's .pi/ or from packages. Those run code in pi already,
+    // so they can read the key with or without this launch.
+    if (appArgs.some((a) => a === '--agent-dir' || a.startsWith('--agent-dir='))) {
+      return 'stav launch pi cannot check a folder given with --agent-dir. Set PI_CODING_AGENT_DIR instead, then run stav launch again.';
+    }
+    // Exactly the value pi reads: no trimming, so both read the same folder.
+    const configured = env.PI_CODING_AGENT_DIR;
+    const expanded = configured
+      ? configured === '~' || configured.startsWith('~/') ? path.join(home, configured.slice(1)) : configured
+      : path.join(home, '.pi', 'agent');
+    const dir = path.resolve(cwd, expanded);
+    for (const name of ['models.json', 'auth.json']) {
+      const file = path.join(dir, name);
+      let text: string;
+      try {
+        text = await fs.readFile(file, 'utf8');
+      } catch {
+        continue; // No file: nothing overrides.
+      }
+      if (text.includes(`"${PI_PROVIDER}"`)) {
+        return `pi's ${name} (${file}) has an entry for "${PI_PROVIDER}", which would override the launch. Remove it, then run stav launch again.`;
+      }
+    }
+    return null;
+  },
+};
+
+export const ADAPTERS: readonly Adapter[] = [claudeCode, codex, deepseekHarness, kiloCode, githubCopilot, pi];
 
 /** Names a person may type for an app (DECIDE-APPS-P: `claude` → claude-code). */
 export const ALIASES: Readonly<Record<string, string>> = {

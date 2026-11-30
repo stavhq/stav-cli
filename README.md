@@ -10,6 +10,7 @@ npx @stav-ai/cli launch codex --model zai-org/glm-5-2
 npx @stav-ai/cli launch dsh -- "run the tests"
 npx @stav-ai/cli launch kilo
 npx @stav-ai/cli launch copilot
+npx @stav-ai/cli launch pi
 ```
 
 Always use the scoped name `@stav-ai/cli`. The unscoped `stav` package on npm
@@ -27,9 +28,11 @@ is not ours.
 | `stav launch <app> [--model <id>] [--workspace <slug>] [--yes] [-- <app arguments>]` | Start an app on Stav |
 
 It launches **Claude Code** (`claude`), **Codex** (`codex`),
-**DeepSeek Harness** (`dsh`), **Kilo Code** (`kilo`) and the
-**GitHub Copilot CLI** (`copilot`). The app must
-already be installed.
+**DeepSeek Harness** (`dsh`), **Kilo Code** (`kilo`), the
+**GitHub Copilot CLI** (`copilot`) and **pi** (`pi`). If the app is
+not installed, it offers to install it with `npm install -g` and does so
+only if you say yes. With `--yes`, or with no terminal, it installs
+nothing and prints the command instead.
 
 ## What `stav launch` does
 
@@ -40,8 +43,8 @@ already be installed.
      refuses it and you are an owner or admin, a workspace key instead;
    - named for the app and you, marked with the app in your request log;
    - with only the scope the app needs (`inference:messages` for Claude Code,
-     `inference:chat` for Codex, DeepSeek Harness, Kilo Code and the
-     GitHub Copilot CLI).
+     `inference:chat` for Codex, DeepSeek Harness, Kilo Code, the
+     GitHub Copilot CLI and pi).
 4. Starts the app with the Stav gateway and the key in its environment.
    **No file is written.** Your `~/.claude` and `~/.codex/config.toml` are not
    changed. For a model Claude Code does not know, the CLI also tells it the
@@ -82,6 +85,15 @@ already be installed.
    screen, give `-p "<task>"` after `--`. `-p` cannot ask, so it refuses
    edits and commands: add `--allow-tool` or `--allow-all-tools` after the
    task to allow them without asking.
+
+   pi reads a provider's address only from its own `models.json`, so the CLI
+   starts it with `--extension` and a provider file that ships with the CLI.
+   That file holds no key and no address: every value comes from the
+   environment, and the key is only in `STAV_PI_API_KEY`. No provider
+   settings are written to `~/.pi/agent`. The CLI also sets `PI_OFFLINE=1`, so pi does not refresh
+   its model catalogue or check for updates at pi.dev. pi runs the commands
+   the model writes without asking. For one task without the chat screen,
+   give `-p "<task>"` after `--`.
 
 The key is kept in your operating system's keychain, or in a file only you
 can read when there is no keychain. Never in your project folder.
