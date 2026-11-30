@@ -7,6 +7,7 @@ needs, and starts the app pointed at Stav.
 ```sh
 npx @stav-ai/cli launch claude
 npx @stav-ai/cli launch codex --model zai-org/glm-5-2
+npx @stav-ai/cli launch dsh -- "run the tests"
 ```
 
 Always use the scoped name `@stav-ai/cli`. The unscoped `stav` package on npm
@@ -23,8 +24,8 @@ is not ours.
 | `stav apps` | The apps this CLI can launch |
 | `stav launch <app> [--model <id>] [--workspace <slug>] [--yes] [-- <app arguments>]` | Start an app on Stav |
 
-The first release launches **Claude Code** (`claude`) and **Codex**
-(`codex`). The app must already be installed.
+It launches **Claude Code** (`claude`), **Codex** (`codex`) and
+**DeepSeek Harness** (`dsh`). The app must already be installed.
 
 ## What `stav launch` does
 
@@ -35,12 +36,21 @@ The first release launches **Claude Code** (`claude`) and **Codex**
      refuses it and you are an owner or admin, a workspace key instead;
    - named for the app and you, marked with the app in your request log;
    - with only the scope the app needs (`inference:messages` for Claude Code,
-     `inference:chat` for Codex).
+     `inference:chat` for Codex and DeepSeek Harness).
 4. Starts the app with the Stav gateway and the key in its environment.
    **No file is written.** Your `~/.claude` and `~/.codex/config.toml` are not
    changed. For a model Claude Code does not know, the CLI also tells it the
    model's context window (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`, the largest
    window Stav serves that model at for your workspace).
+
+   DeepSeek Harness reads its model providers from a file, so the CLI starts
+   its one-shot command `dsh --profile headless` with `--patch` and a file
+   that ships with the CLI. That file holds no key and no address: every
+   value comes from the environment. Your `~/.dsh` is not changed. Give the
+   task after `--`. The CLI also turns off DeepSeek Harness feedback uploads
+   (`DSH_TELEMETRY_MODE=DISABLED`). DeepSeek Harness runs the commands the
+   model writes without asking. Its own `SAFETY.md` says to run it in a
+   container or a VM.
 
 The key is kept in your operating system's keychain, or in a file only you
 can read when there is no keychain. Never in your project folder.

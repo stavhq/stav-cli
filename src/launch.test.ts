@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
 import { test } from 'node:test';
+
+import { DSH_MAX_TOKENS, DSH_PATCH_FILE } from './adapters/index.js';
 
 import { launch } from './launch.js';
 import { deps, prompter, standardRoutes } from './testing/fakes.js';
@@ -335,3 +338,85 @@ for (const model of ['auto', '@acme/coding']) {
     assert.equal((u.spawned[0].options.env as Record<string, string>).CLAUDE_CODE_MAX_CONTEXT_TOKENS, undefined, 'a shell window never reaches a Stav launch');
   });
 }
+
+// DeepSeek Harness: the provider comes from the shipped overlay, every value from STAV_DSH_*.
+const DSH_APP = (recipe: Record<string, unknown>) => ({
+  'GET gw.test/v1/public/apps/deepseek-harness': () => ({ body: { slug: 'deepseek-harness', name: 'DeepSeek Harness', cli_available: true, launch_recipe: { v: 1, adapter: 'deepseek-harness', min_cli: '0.1.0', ...recipe } } }),
+});
+
+test('DeepSeek Harness: the headless command with the shipped overlay, the key only in STAV_DSH_API_KEY', async () => {
+  const t = deps(standardRoutes(DSH_APP({ default_model: 'zai-org/glm-5-2' })));
+  await launch({ app: 'dsh', appArgs: ['run the tests'] }, t.d);
+  const run = t.spawned[0];
+  assert.equal(run.command, '/usr/local/bin/dsh');
+  assert.deepEqual(run.args, ['--profile', 'headless', '--patch', DSH_PATCH_FILE, 'run the tests']);
+  assert.ok(!run.args.join(' ').includes('SECRET'), 'the key is never in the arguments');
+  const env = run.options.env as Record<string, string>;
+  assert.equal(env.STAV_DSH_API_KEY, 'sk_stav_user_live_SECRET');
+  assert.equal(env.STAV_DSH_BASE_URL, 'https://gw.test/v1');
+  assert.equal(env.STAV_DSH_MODEL, 'zai-org/glm-5-2');
+  assert.equal(env.STAV_DSH_CONTEXT_WINDOW, '1048576', 'the largest window any endpoint of this workspace states');
+  assert.equal(env.STAV_DSH_MAX_TOKENS, String(DSH_MAX_TOKENS));
+  assert.equal(env.DSH_TELEMETRY_MODE, 'DISABLED');
+  const made = t.calls.find((c) => c.method === 'POST');
+  assert.deepEqual(made?.body, {
+    name: 'DeepSeek Harness (ada@acme.test)', scopes: ['inference:chat'], client_app: 'deepseek-harness', environment: 'PRODUCTION',
+  });
+  assert.ok(!t.logs.join('\n').includes('SECRET'), 'the key is never printed');
+});
+
+test('DeepSeek Harness: the overlay is shipped, reads every value from the environment, and holds no key', async () => {
+  const text = await fs.readFile(DSH_PATCH_FILE, 'utf8');
+  for (const v of ['STAV_DSH_BASE_URL', 'STAV_DSH_MODEL', 'STAV_DSH_CONTEXT_WINDOW', 'STAV_DSH_MAX_TOKENS']) {
+    assert.match(text, new RegExp(`!!js [^\\n]*process\\.env\\.${v}\\b`), `${v} comes from the environment`);
+  }
+  assert.match(text, /apiKeyEnv: STAV_DSH_API_KEY/);
+  assert.match(text, /provider: stav-cli/, 'Stav is the default provider');
+  assert.doesNotMatch(text, /sk_stav|https?:\/\//, 'no key and no host is written in it');
+});
+
+test('DeepSeek Harness: with no model it runs on auto, never on dsh\'s own DeepSeek default', async () => {
+  const t = deps(standardRoutes(DSH_APP({})));
+  await launch({ app: 'deepseek-harness', appArgs: [] }, t.d);
+  const env = t.spawned[0].options.env as Record<string, string>;
+  assert.equal(env.STAV_DSH_MODEL, 'auto');
+  assert.equal(env.STAV_DSH_CONTEXT_WINDOW, '1000000', "dsh's own guess");
+  assert.ok(!t.calls.some((c) => c.path.startsWith('gw.test/v1/models/')));
+});
+
+for (const model of ['auto', '@acme/coding']) {
+  test(`DeepSeek Harness: no window is read for ${model}, a Router picks the model`, async () => {
+    const t = deps(standardRoutes(DSH_APP({})));
+    await launch({ app: 'deepseek-harness', model, appArgs: [] }, t.d);
+    assert.ok(!t.calls.some((c) => c.path.startsWith('gw.test/v1/models/')));
+    const env = t.spawned[0].options.env as Record<string, string>;
+    assert.equal(env.STAV_DSH_MODEL, model);
+    assert.equal(env.STAV_DSH_CONTEXT_WINDOW, '1000000');
+  });
+}
+
+test('DeepSeek Harness: when Stav knows no window, dsh keeps its own guess and the person is told', async () => {
+  const t = deps(standardRoutes({
+    ...DSH_APP({ default_model: 'zai-org/glm-5-2' }),
+    'GET gw.test/v1/models/zai-org/glm-5-2/endpoints': () => ({ status: 404, body: {} }),
+    'GET gw.test/v1/models/zai-org/glm-5-2': () => ({ status: 404, body: {} }),
+  }));
+  await launch({ app: 'deepseek-harness', appArgs: [] }, t.d);
+  assert.equal((t.spawned[0].options.env as Record<string, string>).STAV_DSH_CONTEXT_WINDOW, '1000000');
+  assert.ok(t.logs.some((l) => /DeepSeek Harness uses its own guess/.test(l)));
+});
+
+test('DeepSeek Harness: the plan says it is the one-shot command and how to give the task', async () => {
+  const t = deps(standardRoutes(DSH_APP({ default_model: 'zai-org/glm-5-2' })));
+  await launch({ app: 'deepseek-harness', appArgs: [] }, t.d);
+  assert.ok(t.logs.some((l) => /dsh --profile headless/.test(l)));
+  assert.ok(t.logs.some((l) => /the model's largest context window in your workspace, read from Stav/.test(l)), 'the preview names the window before it is read');
+  assert.ok(t.logs.some((l) => /stav launch deepseek-harness -- "run the tests"/.test(l)));
+  assert.ok(t.logs.some((l) => /DSH_TELEMETRY_MODE=DISABLED/.test(l)));
+  assert.ok(t.logs.some((l) => /runs the commands the model writes without asking/.test(l)), 'the person is warned before they agree');
+});
+
+test('DeepSeek Harness: not installed says how to install it', async () => {
+  const t = deps(standardRoutes(DSH_APP({})), { which: () => null });
+  await assert.rejects(launch({ app: 'dsh', appArgs: [] }, t.d), /npm install -g @deepseek-ai\/dsh/);
+});

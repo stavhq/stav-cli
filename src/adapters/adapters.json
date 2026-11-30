@@ -11,6 +11,11 @@
       "apps": [
         "codex"
       ]
+    },
+    "deepseek-harness": {
+      "apps": [
+        "deepseek-harness"
+      ]
     }
   }
 }

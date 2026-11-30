@@ -1,6 +1,6 @@
 {
   "name": "@stav-ai/cli",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Run your coding agent on Stav: sign in, get a key for the app, and start it pointed at the Stav gateway.",
   "type": "module",
   "bin": {
@@ -15,7 +15,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node --input-type=module -e \"import { copyFileSync } from 'node:fs'; copyFileSync('src/adapters/deepseek-harness.patch.yml', 'dist/adapters/deepseek-harness.patch.yml')\"",
     "prepack": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test 'src/**/*.test.ts'",

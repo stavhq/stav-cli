@@ -54,6 +54,7 @@ export interface Deps {
 export const INSTALL_HINT: Readonly<Record<string, string>> = {
   claude: 'npm install -g @anthropic-ai/claude-code',
   codex: 'npm install -g @openai/codex',
+  dsh: 'npm install -g @deepseek-ai/dsh',
 };
 
 interface StoredKey {

@@ -4,8 +4,10 @@
  * A catalogue row's recipe only picks one of these by name and may give a
  * default model. Everything that runs on the person's machine — the program,
  * its environment and its arguments — is here, reviewed and released with
- * the CLI. No adapter writes a file (both apps take everything from the
- * environment and the command line), and the key goes only into the child's
+ * the CLI. No adapter writes a file: Claude Code and Codex take everything
+ * from the environment and the command line, and DeepSeek Harness reads a
+ * fixed overlay file shipped with the CLI (deepseek-harness.patch.yml) whose
+ * values all come from the environment. The key goes only into the child's
  * environment, never into its arguments or a file (R-20).
  *
  * adapters.json is byte-identical to the Stav API's
@@ -16,6 +18,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import list from './adapters.json' with { type: 'json' };
 
@@ -199,10 +202,79 @@ const codex: Adapter = {
   },
 };
 
-export const ADAPTERS: readonly Adapter[] = [claudeCode, codex];
+/** The overlay DeepSeek Harness reads; built next to this module (npm run build copies it). */
+export const DSH_PATCH_FILE = fileURLToPath(new URL('./deepseek-harness.patch.yml', import.meta.url));
+
+/** dsh's own guess when nothing sizes a model (its defaultContextWindow). */
+const DSH_DEFAULT_CONTEXT_WINDOW = 1_000_000;
+
+/**
+ * The output cap dsh asks for on every call. Without one it asks for 128,000,
+ * which many models refuse; 32,000 is the value the app test proved.
+ */
+export const DSH_MAX_TOKENS = 32_000;
+
+/** A named model, not "auto" or an @workspace/router. */
+function namedModel(model: string | null): model is string {
+  return model !== null && model !== 'auto' && !model.startsWith('@');
+}
+
+const deepseekHarness: Adapter = {
+  name: 'deepseek-harness',
+  apps: ['deepseek-harness'],
+  displayName: 'DeepSeek Harness',
+  program: 'dsh',
+  scopes: ['inference:chat'],
+  wantsContextWindow: namedModel,
+  plan({ gatewayUrl, key, model, contextWindow }) {
+    // dsh reads model providers only from patch files. --patch adds the
+    // shipped overlay for this run; its values come from the STAV_DSH_*
+    // variables, a set no other tool uses, so a key dsh has stored or a
+    // ~/.dsh/.env cannot stand in for the Stav one. Only the one-shot
+    // headless profile was tested, so that is the one started. With no model,
+    // "auto" (the workspace's default Router): dsh's own default is
+    // DeepSeek's cloud, which must never get the run.
+    const base = `${gatewayUrl}/v1`;
+    const id = model ?? 'auto';
+    const window = contextWindow && namedModel(model) ? contextWindow : DSH_DEFAULT_CONTEXT_WINDOW;
+    // undefined: the preview, before the key exists (launch.ts passes no
+    // window); null: read, and Stav knows none.
+    const describeWindow = contextWindow && namedModel(model)
+      ? `a context window of ${contextWindow} tokens (the model's in your workspace)`
+      : contextWindow === undefined && namedModel(model)
+        ? "the model's largest context window in your workspace, read from Stav"
+        : `dsh's own context window guess (${DSH_DEFAULT_CONTEXT_WINDOW} tokens)`;
+    return {
+      program: 'dsh',
+      args: ['--profile', 'headless', '--patch', DSH_PATCH_FILE],
+      env: {
+        STAV_DSH_API_KEY: key,
+        STAV_DSH_BASE_URL: base,
+        STAV_DSH_MODEL: id,
+        STAV_DSH_CONTEXT_WINDOW: String(window),
+        STAV_DSH_MAX_TOKENS: String(DSH_MAX_TOKENS),
+        // Feedback would upload the whole session to DeepSeek, not to Stav.
+        DSH_TELEMETRY_MODE: 'DISABLED',
+      },
+      unset: [],
+      describe: [
+        `the one-shot command dsh --profile headless, with a "stav-cli" model provider at ${base} for this run only (your ~/.dsh is not changed)`,
+        'STAV_DSH_API_KEY=<the key, in the environment only>',
+        model ? `model ${model}` : 'model auto (your workspace\'s default Router)',
+        describeWindow,
+        `at most ${DSH_MAX_TOKENS} output tokens per call`,
+        'DSH_TELEMETRY_MODE=DISABLED (no feedback uploads to DeepSeek)',
+        "note: dsh runs the commands the model writes without asking; DeepSeek's own SAFETY.md says to run it in a container or VM",
+        'give the task after --, for example: stav launch deepseek-harness -- "run the tests"',
+      ],
+    };
+  },
+};
+
+export const ADAPTERS: readonly Adapter[] = [claudeCode, codex, deepseekHarness];
 
 /** Names a person may type for an app (DECIDE-APPS-P: `claude` → claude-code). */
-export const ALIASES: Readonly<Record<string, string>> = { claude: 'claude-code' };
+export const ALIASES: Readonly<Record<string, string>> = { claude: 'claude-code', dsh: 'deepseek-harness' };
 
 export function resolveApp(name: string): string {
   const n = name.trim().toLowerCase();

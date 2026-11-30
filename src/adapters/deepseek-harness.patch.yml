@@ -1,0 +1,25 @@
+# The Stav provider for DeepSeek Harness, given to `dsh --patch` by the
+# deepseek-harness adapter in index.ts. Shipped with the CLI and never
+# written at run time: every value comes from the environment the CLI sets
+# for the child, so the key is never in this file or in an argument (R-20).
+#
+# A --patch overlay is applied after the profile's own cordis.patch.yml and
+# $DSH_HOME/cordis.patch.yml, and replaces each entry's config: for this run
+# Stav is the only model provider and the default model. ~/.dsh is not
+# changed. Checked with dsh 0.2.2-rc.5 (`--dump-config`, and a run).
+- id: llm-pi-ai
+  config:
+    providers:
+      stav-cli:
+        displayName: Stav
+        apiKeyEnv: STAV_DSH_API_KEY
+        api: openai-completions
+        baseURL: !!js process.env.STAV_DSH_BASE_URL
+        models:
+          - id: !!js process.env.STAV_DSH_MODEL
+            contextWindow: !!js Number(process.env.STAV_DSH_CONTEXT_WINDOW)
+            maxTokens: !!js Number(process.env.STAV_DSH_MAX_TOKENS)
+- id: agent-default-model
+  config:
+    provider: stav-cli
+    model: !!js process.env.STAV_DSH_MODEL
