@@ -38,6 +38,21 @@ export interface LaunchContext {
    * for it and Stav knew it.
    */
   contextWindow?: number | null;
+  /**
+   * Every chat model, Router and ``auto`` the key may use, for the app's
+   * model picker, when the adapter asked for it (``wantsModelList``).
+   * ``undefined``: the preview, before the key exists; ``null``: the read
+   * failed, and only ``model`` is offered.
+   */
+  models?: readonly ChatModel[] | null;
+}
+
+/** A model the app may offer in its picker. */
+export interface ChatModel {
+  /** A model id as MODEL_RE takes it: a model, ``auto`` or ``@workspace/router``. */
+  id: string;
+  /** Its context window for the key, or null for a Router, ``auto`` or none stated. */
+  contextWindow: number | null;
 }
 
 export interface LaunchPlan {
@@ -63,6 +78,8 @@ export interface Adapter {
   scopes: readonly string[];
   /** Whether the launch should read the model's context window for this model. */
   wantsContextWindow?(model: string | null): boolean;
+  /** Whether the launch should read every chat model the key may use, for the app's model picker. */
+  wantsModelList?: boolean;
   plan(ctx: LaunchContext): LaunchPlan;
   /**
    * Settings on this machine that would override the launch, as a message.
@@ -284,6 +301,58 @@ const deepseekHarness: Adapter = {
   },
 };
 
+/**
+ * The most bytes the model list may take in the one environment variable
+ * that carries it. Linux refuses a single variable over 128 KiB
+ * (MAX_ARG_STRLEN) and the program would not start; this leaves room for
+ * the rest of the value. macOS has no per-variable limit below that. Windows
+ * (32,767 characters per variable) is not a concern: `stav launch` refuses
+ * win32 before any adapter runs (checkLaunch in launch.ts, code
+ * `unsupported_platform`). Lower this before launches on Windows are allowed.
+ */
+export const MODEL_LIST_BUDGET = 96_000;
+
+/**
+ * The models an app's picker offers: the launch's own model first, with its
+ * window, then every other one the key may use, in the order Stav gave them
+ * (auto, the Routers, the models). Models past ``budget`` bytes, as
+ * ``entryBytes`` counts them, are left out and counted in ``dropped``; the
+ * launch's model, ``auto`` and the Routers are always kept.
+ */
+export function pickerModels(
+  ctx: Pick<LaunchContext, 'model' | 'contextWindow' | 'models'>,
+  defaultContext: number,
+  entryBytes: (m: ChatModel) => number,
+  budget = MODEL_LIST_BUDGET,
+): { models: ChatModel[]; dropped: number } {
+  const id = ctx.model ?? 'auto';
+  const first: ChatModel = { id, contextWindow: ctx.contextWindow && namedModel(ctx.model) ? ctx.contextWindow : defaultContext };
+  const out = [first];
+  let used = entryBytes(first);
+  let dropped = 0;
+  for (const m of ctx.models ?? []) {
+    if (m.id === id) continue;
+    const entry = { id: m.id, contextWindow: m.contextWindow ?? defaultContext };
+    const n = entryBytes(entry);
+    if (namedModel(m.id) && used + n > budget) {
+      dropped += 1;
+      continue;
+    }
+    used += n;
+    out.push(entry);
+  }
+  return { models: out, dropped };
+}
+
+/** The plan's line about the picker, for the preview and the run. */
+function describePicker(models: readonly ChatModel[], dropped: number, ctx: Pick<LaunchContext, 'models'>, picker: string): string {
+  if (ctx.models === undefined) return `every chat model and Router your key may use, read from Stav, to pick from with ${picker}`;
+  if (ctx.models === null) return `only this model in ${picker}: the list of models could not be read from Stav`;
+  const more = models.length - 1;
+  const left = dropped ? ` (${dropped} more models left out: the list would not fit in one environment variable)` : '';
+  return `${more} more models and Routers your key may use, to pick from with ${picker}${left}`;
+}
+
 /** The provider id the kilo-code adapter gives Stav; one only the CLI uses, so a "stav" block a person made from the guide never merges into it. */
 export const KILO_PROVIDER = 'stav-cli';
 
@@ -308,7 +377,9 @@ const kiloCode: Adapter = {
   program: 'kilo',
   scopes: ['inference:chat'],
   wantsContextWindow: namedModel,
-  plan({ gatewayUrl, key, model, contextWindow }) {
+  wantsModelList: true,
+  plan(ctx) {
+    const { gatewayUrl, key, model, contextWindow } = ctx;
     // Kilo Code merges KILO_CONFIG_CONTENT after the global and the project
     // config files, and resolves {env:} in it (checked with Kilo Code
     // 7.8.40), so the whole provider is given in the environment and no file
@@ -321,7 +392,6 @@ const kiloCode: Adapter = {
     const base = `${gatewayUrl}/v1`;
     const id = model ?? 'auto';
     const ref = `${KILO_PROVIDER}/${id}`;
-    const window = contextWindow && namedModel(model) ? contextWindow : KILO_DEFAULT_CONTEXT;
     // The config files merge deep, so a "stav-cli" block in the person's own
     // config keeps every key this one does not set. The SDK and the address
     // are therefore set at both levels Kilo Code reads them from (provider and
@@ -329,7 +399,12 @@ const kiloCode: Adapter = {
     // reach Stav, never anywhere else. Only a Kilo organisation's console
     // config and MDM-managed config merge after KILO_CONFIG_CONTENT; those are
     // set by the person's administrator and are meant to win.
+    // Every chat model, Router and auto the key may use is listed, so
+    // Kilo's model picker (/models) offers them all; the launch's model is
+    // the one selected.
     const sdk = '@ai-sdk/openai-compatible';
+    const entry = (m: ChatModel) => ({ name: m.id, provider: { npm: sdk, api: base }, limit: { context: m.contextWindow ?? KILO_DEFAULT_CONTEXT, output: KILO_MAX_OUTPUT } });
+    const picker = pickerModels(ctx, KILO_DEFAULT_CONTEXT, (m) => JSON.stringify({ [m.id]: entry(m) }).length);
     const config = {
       model: ref,
       small_model: ref,
@@ -340,9 +415,7 @@ const kiloCode: Adapter = {
           api: base,
           name: 'Stav',
           options: { apiKey: '{env:STAV_KILO_API_KEY}', baseURL: base },
-          models: {
-            [id]: { name: id, provider: { npm: sdk, api: base }, limit: { context: window, output: KILO_MAX_OUTPUT } },
-          },
+          models: Object.fromEntries(picker.models.map((m) => [m.id, entry(m)])),
         },
       },
     };
@@ -369,6 +442,7 @@ const kiloCode: Adapter = {
         'STAV_KILO_API_KEY=<the key, in the environment only>',
         model ? `model ${model}` : "model auto (your workspace's default Router)",
         describeWindow,
+        describePicker(picker.models, picker.dropped, ctx, '/models'),
         `at most ${KILO_MAX_OUTPUT} output tokens per call`,
         'KILO_TELEMETRY_LEVEL=off, KILO_DISABLE_SESSION_INGEST=1, KILO_DISABLE_SHARE=1 (no usage data or session uploads to Kilo)',
         'note: Kilo Code runs commands and edits files. It asks before most shell commands, unless your Kilo config allows them (Kilo writes bash: allow into a config file that existed before its first start)',
@@ -470,7 +544,9 @@ const pi: Adapter = {
   program: 'pi',
   scopes: ['inference:chat'],
   wantsContextWindow: namedModel,
-  plan({ gatewayUrl, key, model, contextWindow }) {
+  wantsModelList: true,
+  plan(ctx) {
+    const { gatewayUrl, key, model, contextWindow } = ctx;
     // pi reads a custom provider's base URL only from models.json, so the
     // shipped extension registers a "stav-cli" provider from the STAV_PI_*
     // variables (checked with pi 1.7.0). --provider is always given: Stav
@@ -479,6 +555,10 @@ const pi: Adapter = {
     const base = `${gatewayUrl}/v1`;
     const id = model ?? 'auto';
     const window = contextWindow && namedModel(model) ? contextWindow : PI_DEFAULT_CONTEXT;
+    // Every chat model, Router and auto the key may use, for pi's model
+    // picker (/model), in STAV_PI_MODELS; the launch's model comes first.
+    const toEnv = (m: ChatModel) => ({ id: m.id, contextWindow: m.contextWindow ?? PI_DEFAULT_CONTEXT });
+    const picker = pickerModels(ctx, PI_DEFAULT_CONTEXT, (m) => JSON.stringify(toEnv(m)).length + 1);
     // undefined: the preview, before the key exists; null: read, and Stav knows none.
     const describeWindow = contextWindow && namedModel(model)
       ? `a context window of ${contextWindow} tokens (the model's in your workspace)`
@@ -494,6 +574,7 @@ const pi: Adapter = {
         STAV_PI_MODEL: id,
         STAV_PI_CONTEXT_WINDOW: String(window),
         STAV_PI_MAX_TOKENS: String(PI_MAX_TOKENS),
+        STAV_PI_MODELS: JSON.stringify(picker.models.map(toEnv)),
         // No model catalogue refresh or update check at pi.dev.
         PI_OFFLINE: '1',
       },
@@ -503,9 +584,10 @@ const pi: Adapter = {
         'STAV_PI_API_KEY=<the key, in the environment only>',
         model ? `model ${model}` : "model auto (your workspace's default Router)",
         describeWindow,
+        describePicker(picker.models, picker.dropped, ctx, '/model'),
         `at most ${PI_MAX_TOKENS} output tokens per call`,
         'PI_OFFLINE=1 (no model catalogue refresh or update check at pi.dev)',
-        'note: pi runs the commands the model writes without asking; run it in a folder or container where that is safe',
+        'note: pi runs the commands the model writes without asking, and those commands can read STAV_PI_API_KEY from their environment; run it in a folder or container where that is safe',
         'run one task without the chat screen after --, for example: stav launch pi -- -p "fix the failing test"',
       ],
     };

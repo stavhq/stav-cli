@@ -3,8 +3,9 @@ import { promises as fs } from 'node:fs';
 import { test } from 'node:test';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-import { COPILOT_ROUTER_MODEL, DSH_MAX_TOKENS, PI_DEFAULT_CONTEXT, PI_EXTENSION_FILE, PI_MAX_TOKENS, DSH_PATCH_FILE, KILO_DEFAULT_CONTEXT, KILO_MAX_OUTPUT, KILO_PROVIDER } from './adapters/index.js';
+import { COPILOT_ROUTER_MODEL, DSH_MAX_TOKENS, PI_DEFAULT_CONTEXT, PI_EXTENSION_FILE, PI_MAX_TOKENS, DSH_PATCH_FILE, KILO_DEFAULT_CONTEXT, KILO_MAX_OUTPUT, KILO_PROVIDER, pickerModels } from './adapters/index.js';
 
 import { launch } from './launch.js';
 import { deps, prompter, standardRoutes } from './testing/fakes.js';
@@ -767,6 +768,7 @@ test('pi: the plan names the provider file, the switch and the warning', async (
   assert.ok(t.logs.some((l) => /"stav-cli" provider at https:\/\/gw\.test\/v1, loaded from a file/.test(l)));
   assert.ok(t.logs.some((l) => /PI_OFFLINE=1/.test(l)));
   assert.ok(t.logs.some((l) => /runs the commands the model writes without asking/.test(l)), 'the person is warned before they agree');
+  assert.ok(t.logs.some((l) => /can read STAV_PI_API_KEY from their environment/.test(l)), 'and told the commands can read the key');
 });
 
 async function withPiHome(files: Record<string, string>, run: (home: string) => Promise<void>) {
@@ -826,7 +828,8 @@ test('pi: the shipped extension registers stav-cli from the environment, the key
       STAV_PI_CONTEXT_WINDOW: '1048576', STAV_PI_MAX_TOKENS: String(PI_MAX_TOKENS),
     });
     const calls: [string, Record<string, unknown>][] = [];
-    const mod = await import(PI_EXTENSION_FILE.replace(/\/dist\//, '/src/')) as { default: (pi: unknown) => void };
+    // The tests run from src/, so this is the source copy the build ships.
+    const mod = await import(pathToFileURL(PI_EXTENSION_FILE).href) as { default: (pi: unknown) => void };
     mod.default({ registerProvider: (id: string, cfg: Record<string, unknown>) => calls.push([id, cfg]) });
     assert.equal(calls.length, 1);
     const [id, cfg] = calls[0];
@@ -849,4 +852,99 @@ test('pi: the shipped extension registers stav-cli from the environment, the key
 test('pi: not installed says how to install it', async () => {
   const t = deps(standardRoutes(PI_APP({})), { which: () => null });
   await assert.rejects(launch({ app: 'pi', appArgs: [] }, t.d), /npm install -g @earendil-works\/pi-coding-agent/);
+});
+
+// The model picker: every chat model, Router and auto the key may use.
+const MODEL_LIST = {
+  'GET gw.test/v1/models': (c: { headers: Record<string, string> }) => (c.headers.Authorization === 'Bearer sk_stav_user_live_SECRET'
+    ? {
+      body: {
+        object: 'list',
+        data: [
+          { id: 'auto', stav_surfaces: ['chat', 'messages', 'responses'] },
+          { id: 'zai-org/glm-5-2', stav_surfaces: ['chat', 'messages', 'responses'], context_length: 96000 },
+          { id: 'mistralai/mistral-small-4', stav_surfaces: ['chat', 'messages'], context_length: 131072 },
+          { id: 'qwen/qwen3-embedding-8b', stav_surfaces: ['embeddings'], context_length: 32768 },
+          { id: 'openai/whisper-1', stav_surfaces: ['transcriptions'] },
+          { id: 'Bad Id', stav_surfaces: ['chat'] },
+          { id: 'meta/llama-5', stav_surfaces: ['chat'], context_length: null },
+          { id: '@acme/support', stav_surfaces: ['chat', 'messages', 'responses'] },
+        ],
+      },
+    }
+    : { status: 401, body: { error: { message: 'bad key' } } }),
+};
+
+test('Kilo Code: /models offers every chat model, Router and auto the key may use; the launch model stays selected', async () => {
+  const t = deps(standardRoutes({ ...KILO_APP({ default_model: 'zai-org/glm-5-2' }), ...MODEL_LIST }));
+  await launch({ app: 'kilo', appArgs: [] }, t.d);
+  const cfg = JSON.parse((t.spawned[0].options.env as Record<string, string>).KILO_CONFIG_CONTENT) as KiloConfig;
+  assert.equal(cfg.model, `${KILO_PROVIDER}/zai-org/glm-5-2`);
+  const models = cfg.provider[KILO_PROVIDER].models;
+  assert.deepEqual(Object.keys(models), ['zai-org/glm-5-2', 'auto', '@acme/support', 'mistralai/mistral-small-4', 'meta/llama-5']);
+  assert.equal(models['zai-org/glm-5-2'].limit.context, 1048576, 'the launch model keeps its largest window');
+  assert.equal(models['mistralai/mistral-small-4'].limit.context, 131072, 'another model takes the window the list states');
+  assert.equal(models['meta/llama-5'].limit.context, KILO_DEFAULT_CONTEXT);
+  assert.equal(models['@acme/support'].limit.context, KILO_DEFAULT_CONTEXT);
+  assert.deepEqual(models.auto.provider, { npm: '@ai-sdk/openai-compatible', api: 'https://gw.test/v1' });
+  assert.ok(t.logs.some((l) => /every chat model and Router your key may use, read from Stav, to pick from with \/models/.test(l)), 'the preview says the list is read');
+  assert.ok(t.logs.some((l) => /Stav listed 5 models and Routers for this key/.test(l)));
+});
+
+test('Kilo Code: when the list cannot be read, the launch model alone is offered and the person is told', async () => {
+  const t = deps(standardRoutes({ ...KILO_APP({ default_model: 'zai-org/glm-5-2' }), 'GET gw.test/v1/models': () => ({ status: 500, body: { detail: 'boom' } }) }));
+  await launch({ app: 'kilo', appArgs: [] }, t.d);
+  const cfg = JSON.parse((t.spawned[0].options.env as Record<string, string>).KILO_CONFIG_CONTENT) as KiloConfig;
+  assert.deepEqual(Object.keys(cfg.provider[KILO_PROVIDER].models), ['zai-org/glm-5-2']);
+  assert.ok(t.logs.some((l) => /Could not read the models your key may use.*offers only zai-org\/glm-5-2/.test(l)));
+});
+
+test('pi: STAV_PI_MODELS lists every chat model, Router and auto, the launch model first', async () => {
+  const t = deps(standardRoutes({ ...PI_APP({}), ...MODEL_LIST }));
+  await launch({ app: 'pi', appArgs: [] }, t.d);
+  const env = t.spawned[0].options.env as Record<string, string>;
+  assert.equal(env.STAV_PI_MODEL, 'auto');
+  assert.deepEqual(JSON.parse(env.STAV_PI_MODELS), [
+    { id: 'auto', contextWindow: PI_DEFAULT_CONTEXT },
+    { id: '@acme/support', contextWindow: PI_DEFAULT_CONTEXT },
+    { id: 'zai-org/glm-5-2', contextWindow: 96000 },
+    { id: 'mistralai/mistral-small-4', contextWindow: 131072 },
+    { id: 'meta/llama-5', contextWindow: PI_DEFAULT_CONTEXT },
+  ]);
+});
+
+test('pi: the shipped extension registers every model in STAV_PI_MODELS, and only STAV_PI_MODEL when it does not read', async () => {
+  const saved = { ...process.env };
+  const register = async () => {
+    const calls: Record<string, unknown>[] = [];
+    const mod = await import(pathToFileURL(PI_EXTENSION_FILE).href) as { default: (pi: unknown) => void };
+    mod.default({ registerProvider: (_id: string, cfg: Record<string, unknown>) => calls.push(cfg) });
+    return (calls[0].models as { id: string; contextWindow: number }[]).map((m) => [m.id, m.contextWindow]);
+  };
+  try {
+    Object.assign(process.env, {
+      STAV_PI_BASE_URL: 'https://gw.test/v1', STAV_PI_MODEL: 'zai-org/glm-5-2',
+      STAV_PI_CONTEXT_WINDOW: '1048576', STAV_PI_MAX_TOKENS: String(PI_MAX_TOKENS),
+      STAV_PI_MODELS: JSON.stringify([{ id: 'zai-org/glm-5-2', contextWindow: 1048576 }, { id: '@acme/support', contextWindow: 128000 }, { id: 'x', contextWindow: 'big' }]),
+    });
+    assert.deepEqual(await register(), [['zai-org/glm-5-2', 1048576], ['@acme/support', 128000]]);
+    process.env.STAV_PI_MODELS = '{not json';
+    assert.deepEqual(await register(), [['zai-org/glm-5-2', 1048576]]);
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
+test('the picker list stays under its byte budget: models past it are left out, Routers and auto kept', () => {
+  const models = [
+    { id: 'auto', contextWindow: null },
+    { id: '@acme/support', contextWindow: null },
+    ...Array.from({ length: 50 }, (_, i) => ({ id: `lab/model-${i}`, contextWindow: 1000 })),
+  ];
+  const p = pickerModels({ model: 'lab/main', contextWindow: 2000, models }, 128000, () => 10, 100);
+  assert.deepEqual(p.models.slice(0, 3).map((m) => m.id), ['lab/main', 'auto', '@acme/support']);
+  assert.equal(p.models.length, 10);
+  assert.equal(p.dropped, 43);
+  assert.equal(p.models[0].contextWindow, 2000);
 });

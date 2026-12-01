@@ -1,5 +1,6 @@
 /** The Stav calls the CLI makes, typed. */
 
+import { MODEL_RE, type ChatModel } from './adapters/index.js';
 import type { Config } from './config.js';
 import { StavError } from './errors.js';
 import { request, type Fetch } from './http.js';
@@ -93,6 +94,35 @@ export class Stav {
     }
     const m = await request<{ context_length?: unknown }>(this.fetchFn, `${this.cfg.gatewayUrl}/v1/models/${path}`, { token: key, nullOn: [401, 403, 404], timeoutMs: WINDOW_TIMEOUT_MS });
     return ok(m?.context_length) ? m.context_length : null;
+  }
+
+  /**
+   * Every chat model the key's workspace may use, with ``auto`` and the
+   * workspace's Routers, from the gateway's model list (the key's own
+   * policy). Order: ``auto``, then the Routers, then the models in the
+   * gateway's order. ``contextWindow`` is the list's ``context_length``:
+   * the smallest window any serving endpoint states, so it holds wherever
+   * a call lands; null for ``auto``, a Router, or a model with none stated.
+   * Null when the gateway refuses the key.
+   */
+  async chatModels(key: string): Promise<ChatModel[] | null> {
+    const list = await request<{ data?: { id?: unknown; stav_surfaces?: unknown; context_length?: unknown }[] }>(
+      this.fetchFn, `${this.cfg.gatewayUrl}/v1/models`, { token: key, nullOn: [401, 403, 404], timeoutMs: WINDOW_TIMEOUT_MS },
+    );
+    if (!list) return null;
+    const out: ChatModel[] = [];
+    const seen = new Set<string>();
+    for (const m of list.data ?? []) {
+      if (typeof m.id !== 'string' || !MODEL_RE.test(m.id) || seen.has(m.id)) continue;
+      if (!Array.isArray(m.stav_surfaces) || !m.stav_surfaces.includes('chat')) continue;
+      seen.add(m.id);
+      const router = m.id === 'auto' || m.id.startsWith('@');
+      const n = m.context_length;
+      out.push({ id: m.id, contextWindow: !router && typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : null });
+    }
+    const rank = (id: string) => (id === 'auto' ? 0 : id.startsWith('@') ? 1 : 2);
+    // Array.prototype.sort is stable: the gateway's order holds inside each group.
+    return out.sort((a, b) => rank(a.id) - rank(b.id));
   }
 
   /** Whether a key still works, and for which workspace. Null when it does not. */

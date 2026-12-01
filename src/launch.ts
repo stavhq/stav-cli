@@ -11,7 +11,7 @@ import { accessSync, constants, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { adapterForApp, MODEL_RE, resolveApp, type Adapter, type LaunchPlan } from './adapters/index.js';
+import { adapterForApp, MODEL_RE, resolveApp, type Adapter, type ChatModel, type LaunchPlan } from './adapters/index.js';
 import type { Config } from './config.js';
 import { StavError } from './errors.js';
 import type { Fetch } from './http.js';
@@ -327,8 +327,9 @@ export async function launch(opts: LaunchOptions, d: Deps): Promise<number> {
   }
   if (plan.workspace && plan.rememberWorkspace) await d.saveSetting('workspace', plan.workspace.id);
   const secret = await settleKey(plan, d);
-  const contextWindow = await readContextWindow(plan, secret, d);
-  const run = plan.adapter.plan({ gatewayUrl: d.cfg.gatewayUrl, key: secret, model: plan.model, contextWindow });
+  // Both reads at once: each gives up after its own timeout.
+  const [contextWindow, models] = await Promise.all([readContextWindow(plan, secret, d), readModelList(plan, secret, d)]);
+  const run = plan.adapter.plan({ gatewayUrl: d.cfg.gatewayUrl, key: secret, model: plan.model, contextWindow, models });
   const env: NodeJS.ProcessEnv = { ...d.env };
   for (const k of run.unset) delete env[k];
   Object.assign(env, run.env);
@@ -355,6 +356,26 @@ async function readContextWindow(plan: Plan, key: string, d: Deps): Promise<numb
   }
   if (n === null) d.log(`Stav does not know the context window of ${plan.model} for your workspace; ${plan.adapter.displayName} starts without the window from Stav (see the plan above for what it uses).`);
   return n;
+}
+
+/**
+ * Every chat model, Router and auto the key may use, when the adapter wants
+ * them for the app's model picker. Never stops the launch: without the list
+ * the app offers only the launch's model, and the person is told.
+ * ``undefined`` when the adapter does not want it.
+ */
+async function readModelList(plan: Plan, key: string, d: Deps): Promise<ChatModel[] | null | undefined> {
+  if (!plan.adapter.wantsModelList) return undefined;
+  d.log('Reading the models and Routers your key may use from Stav...');
+  try {
+    const list = await new Stav(d.cfg, d.fetchFn).chatModels(key);
+    if (list === null) d.log(`Stav did not list the models for this key; ${plan.adapter.displayName} offers only ${plan.model ?? 'auto'}.`);
+    else d.log(`Stav listed ${list.length} models and Routers for this key.`);
+    return list;
+  } catch (err) {
+    d.log(`Could not read the models your key may use (${err instanceof Error ? err.message : String(err)}); ${plan.adapter.displayName} offers only ${plan.model ?? 'auto'}.`);
+    return null;
+  }
 }
 
 /** PATH lookup without a shell. */
