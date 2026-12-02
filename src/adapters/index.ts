@@ -11,7 +11,8 @@
  * provider from KILO_CONFIG_CONTENT, the GitHub Copilot CLI from its
  * COPILOT_PROVIDER_* variables, and pi from a fixed provider extension
  * shipped with the CLI (pi-stav-provider.js) whose values all come from the
- * environment. The key goes only into the child's
+ * environment, and Hermes Agent from a fixed overlay folder shipped with the
+ * CLI (hermes-managed/), in a Hermes home of its own. The key goes only into the child's
  * environment, never into its arguments or a file (R-20).
  *
  * adapters.json is byte-identical to the Stav API's
@@ -19,6 +20,7 @@
  * recipes against it; a lockstep test pins the copy).
  */
 
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -627,7 +629,92 @@ const pi: Adapter = {
   },
 };
 
-export const ADAPTERS: readonly Adapter[] = [claudeCode, codex, deepseekHarness, kiloCode, githubCopilot, pi];
+/** The folder Hermes reads its fixed overlay from; built next to this module (npm run build copies it). */
+export const HERMES_MANAGED_DIR = fileURLToPath(new URL('./hermes-managed/', import.meta.url));
+
+/** The provider id in that overlay; one only the CLI uses. */
+export const HERMES_PROVIDER = 'stav-cli';
+
+/** The folder that holds the Hermes homes of every launch. */
+export function hermesHomes(home: string = os.homedir()): string {
+  return path.join(home, '.stav', 'hermes');
+}
+
+/**
+ * The Hermes home a launch uses: its own, never the person's ~/.hermes, and
+ * one per key. Hermes runs every turn in a background process that reads the
+ * key from its own environment and from <home>/.env, which wins over the
+ * environment. Into the person's home, a launch would use a key saved there
+ * or the key of a Hermes window already open; into one shared home, a launch
+ * for another workspace would use the key of a launch still open, and bill
+ * the wrong workspace (checked with Hermes 0.23.5). The folder name is a
+ * short hash of the key, never the key.
+ */
+export function hermesHome(key: string, home: string = os.homedir()): string {
+  return path.join(hermesHomes(home), createHash('sha256').update(key).digest('hex').slice(0, 16));
+}
+
+/**
+ * Variables that would send this run somewhere else, or change what the
+ * overlay sets: another provider, base URL or model, a remote gateway, a
+ * profile, or a mode that skips the config or the command approvals. Also
+ * STAV_API_KEY: Hermes would take it as the key for any api.stav.ai address.
+ */
+export const HERMES_UNSET = [
+  'STAV_API_KEY',
+  'OPENAI_BASE_URL', 'OPENAI_API_KEY',
+  'CUSTOM_BASE_URL', 'CUSTOM_API_KEY',
+  'OPENROUTER_BASE_URL', 'OPENROUTER_API_KEY',
+  'HERMES_INFERENCE_PROVIDER', 'HERMES_INFERENCE_MODEL', 'HERMES_MODEL',
+  'HERMES_TUI_PROVIDER', 'HERMES_TUI_GATEWAY_URL', 'HERMES_PROFILE',
+  'HERMES_YOLO_MODE', 'HERMES_SAFE_MODE', 'HERMES_IGNORE_USER_CONFIG', 'HERMES_ACCEPT_HOOKS',
+] as const;
+
+const hermesAgent: Adapter = {
+  name: 'hermes-agent',
+  apps: ['hermes-agent'],
+  displayName: 'Hermes Agent',
+  program: 'hermes',
+  // Hermes reads GET /v1/models for each model's context window.
+  scopes: ['inference:chat', 'inference:models'],
+  plan({ gatewayUrl, key, model }) {
+    // Hermes takes this run's provider from the overlay in HERMES_MANAGED_DIR,
+    // whose values all come from the STAV_HERMES_* variables, and keeps its
+    // state in a home of its own (checked with Hermes 0.23.5). It reads each
+    // model's context window from Stav itself. The provider and model are
+    // also given as arguments: a second window shares the first one's
+    // background process, which would otherwise keep the first one's model.
+    // With no model, "auto" (the workspace's default Router), never Hermes's
+    // own default.
+    const base = `${gatewayUrl}/v1`;
+    const id = model ?? 'auto';
+    const home = hermesHome(key);
+    return {
+      program: 'hermes',
+      args: ['--provider', `custom:${HERMES_PROVIDER}`, '-m', id],
+      env: {
+        HERMES_HOME: home,
+        HERMES_MANAGED_DIR,
+        STAV_HERMES_API_KEY: key,
+        STAV_HERMES_BASE_URL: base,
+        STAV_HERMES_MODEL: id,
+      },
+      unset: [...HERMES_UNSET],
+      describe: [
+        `Hermes Agent with a "${HERMES_PROVIDER}" provider at ${base}, set by a file that ships with the Stav CLI, for this run only`,
+        `a Hermes home of its own in ${hermesHomes()}, one folder per API key (a new key starts an empty one): sessions, memory and skills there are kept apart from your own Hermes, and ~/.hermes is not read or changed`,
+        'STAV_HERMES_API_KEY=<the key, in the environment only>',
+        model ? `model ${model}` : "model auto (your workspace's default Router)",
+        "Hermes reads each model's context window from Stav",
+        'no update check at GitHub and no free third-party web search fallback (both would go around Stav)',
+        'note: Hermes runs the commands the model writes. Commands it does not judge dangerous run without asking, and with -z every command runs without asking. Those commands can read STAV_HERMES_API_KEY from their environment; run it in a folder or container where that is safe',
+        'run one task without the chat screen after --, for example: stav launch hermes-agent -- -z "fix the failing test"',
+      ],
+    };
+  },
+};
+
+export const ADAPTERS: readonly Adapter[] = [claudeCode, codex, deepseekHarness, kiloCode, githubCopilot, pi, hermesAgent];
 
 /** Names a person may type for an app (DECIDE-APPS-P: `claude` → claude-code). */
 export const ALIASES: Readonly<Record<string, string>> = {
@@ -635,6 +722,7 @@ export const ALIASES: Readonly<Record<string, string>> = {
   dsh: 'deepseek-harness',
   kilo: 'kilo-code',
   copilot: 'github-copilot',
+  hermes: 'hermes-agent',
 };
 
 export function resolveApp(name: string): string {

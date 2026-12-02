@@ -1,6 +1,6 @@
 {
   "name": "@stav-ai/cli",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Run your coding agent on Stav: sign in, get a key for the app, and start it pointed at the Stav gateway.",
   "type": "module",
   "bin": {
@@ -15,7 +15,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node --input-type=module -e \"import { copyFileSync } from 'node:fs'; copyFileSync('src/adapters/deepseek-harness.patch.yml', 'dist/adapters/deepseek-harness.patch.yml'); copyFileSync('src/adapters/pi-stav-provider.js', 'dist/adapters/pi-stav-provider.js')\"",
+    "build": "tsc -p tsconfig.build.json && node --input-type=module -e \"import { copyFileSync, mkdirSync } from 'node:fs'; copyFileSync('src/adapters/deepseek-harness.patch.yml', 'dist/adapters/deepseek-harness.patch.yml'); copyFileSync('src/adapters/pi-stav-provider.js', 'dist/adapters/pi-stav-provider.js'); mkdirSync('dist/adapters/hermes-managed', { recursive: true }); copyFileSync('src/adapters/hermes-managed/config.yaml', 'dist/adapters/hermes-managed/config.yaml')\"",
     "prepack": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test 'src/**/*.test.ts'",

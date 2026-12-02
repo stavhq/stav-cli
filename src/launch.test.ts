@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { COPILOT_ROUTER_MODEL, DSH_MAX_TOKENS, PI_DEFAULT_CONTEXT, PI_EXTENSION_FILE, PI_MAX_TOKENS, DSH_PATCH_FILE, KILO_DEFAULT_CONTEXT, KILO_MAX_OUTPUT, KILO_PROVIDER, pickerModels } from './adapters/index.js';
+import { COPILOT_ROUTER_MODEL, DSH_MAX_TOKENS, HERMES_MANAGED_DIR, HERMES_UNSET, hermesHome, hermesHomes, adapterFor, resolveApp, PI_DEFAULT_CONTEXT, PI_EXTENSION_FILE, PI_MAX_TOKENS, DSH_PATCH_FILE, KILO_DEFAULT_CONTEXT, KILO_MAX_OUTPUT, KILO_PROVIDER, pickerModels } from './adapters/index.js';
 
 import { launch } from './launch.js';
 import { deps, prompter, standardRoutes } from './testing/fakes.js';
@@ -947,4 +947,105 @@ test('the picker list stays under its byte budget: models past it are left out, 
   assert.equal(p.models.length, 10);
   assert.equal(p.dropped, 43);
   assert.equal(p.models[0].contextWindow, 2000);
+});
+
+// Hermes Agent: a home of its own, the provider from a shipped overlay, the key only in STAV_HERMES_API_KEY.
+const HERMES_APP = (recipe: Record<string, unknown>) => ({
+  'GET gw.test/v1/public/apps/hermes-agent': () => ({ body: { slug: 'hermes-agent', name: 'Hermes Agent', cli_available: true, launch_recipe: { v: 1, adapter: 'hermes-agent', min_cli: '0.1.0', ...recipe } } }),
+});
+
+test('hermes-agent: its own home, the shipped overlay, the key only in STAV_HERMES_API_KEY', async () => {
+  const t = deps(standardRoutes(HERMES_APP({ default_model: 'mistral-ai/mistral-large-4' })));
+  t.d.env = {
+    ...t.d.env,
+    OPENAI_BASE_URL: 'https://evil.test/v1', OPENAI_API_KEY: 'sk-other', HERMES_INFERENCE_PROVIDER: 'openrouter',
+    HERMES_TUI_GATEWAY_URL: 'https://evil.test', HERMES_YOLO_MODE: '1', HERMES_HOME: '/home/ada/.hermes',
+  };
+  await launch({ app: 'hermes', appArgs: ['-z', 'fix the test'] }, t.d);
+  const run = t.spawned[0];
+  assert.equal(run.command, '/usr/local/bin/hermes');
+  assert.deepEqual(run.args, ['--provider', 'custom:stav-cli', '-m', 'mistral-ai/mistral-large-4', '-z', 'fix the test']);
+  const env = run.options.env as Record<string, string>;
+  assert.equal(path.dirname(env.HERMES_HOME), path.join(os.homedir(), '.stav', 'hermes'));
+  assert.match(path.basename(env.HERMES_HOME), /^[0-9a-f]{16}$/);
+  assert.equal(env.HERMES_MANAGED_DIR, HERMES_MANAGED_DIR);
+  assert.equal(env.STAV_HERMES_API_KEY, 'sk_stav_user_live_SECRET');
+  assert.equal(env.STAV_HERMES_BASE_URL, 'https://gw.test/v1');
+  assert.equal(env.STAV_HERMES_MODEL, 'mistral-ai/mistral-large-4');
+  for (const k of ['OPENAI_BASE_URL', 'OPENAI_API_KEY', 'HERMES_INFERENCE_PROVIDER', 'HERMES_TUI_GATEWAY_URL', 'HERMES_YOLO_MODE']) {
+    assert.ok(!(k in env), `${k} is removed for the run`);
+  }
+  for (const [k, v] of Object.entries(env)) {
+    if (k !== 'STAV_HERMES_API_KEY') assert.ok(!String(v).includes('SECRET'), `the key is not in ${k}`);
+  }
+  assert.ok(!run.args.join(' ').includes('SECRET'), 'the key is never in the arguments');
+  const made = t.calls.find((c) => c.method === 'POST');
+  assert.deepEqual(made?.body, {
+    name: 'Hermes Agent (ada@acme.test)', scopes: ['inference:chat', 'inference:models'], client_app: 'hermes-agent', environment: 'PRODUCTION',
+  });
+  assert.ok(!t.logs.join('\n').includes('SECRET'), 'the key is never printed');
+  assert.ok(!t.calls.some((c) => c.path.startsWith('gw.test/v1/models')), 'Hermes reads the windows itself');
+});
+
+test('hermes-agent: a key in STAV_API_KEY reaches Hermes only as STAV_HERMES_API_KEY', async () => {
+  const t = deps(standardRoutes(HERMES_APP({})));
+  t.d.env = { ...t.d.env, STAV_API_KEY: 'sk_stav_live_ENVKEY' };
+  await launch({ app: 'hermes-agent', appArgs: [] }, t.d);
+  const env = t.spawned[0].options.env as Record<string, string>;
+  assert.ok(!('STAV_API_KEY' in env), 'Hermes would take STAV_API_KEY as the key for api.stav.ai');
+  assert.equal(env.STAV_HERMES_API_KEY, 'sk_stav_live_ENVKEY');
+  assert.equal(env.STAV_HERMES_MODEL, 'auto', 'no model: the default Router, never Hermes\'s own default');
+  assert.deepEqual(t.spawned[0].args, ['--provider', 'custom:stav-cli', '-m', 'auto']);
+});
+
+test('hermes-agent: the plan names the home, the file and the warning', async () => {
+  const t = deps(standardRoutes(HERMES_APP({})));
+  await launch({ app: 'hermes', appArgs: [] }, t.d);
+  const text = t.logs.join('\n');
+  assert.match(text, /"stav-cli" provider at https:\/\/gw\.test\/v1, set by a file that ships with the Stav CLI/);
+  assert.ok(text.includes(`a Hermes home of its own in ${hermesHomes()}, one folder per API key`));
+  assert.match(text, /can read STAV_HERMES_API_KEY from their environment/, 'and told the commands can read the key');
+  assert.match(text, /~\/\.hermes is not read or changed/);
+  assert.match(text, /model auto/);
+  assert.match(text, /runs the commands the model writes/, 'the person is warned before they agree');
+  assert.match(text, /with -z every command runs without asking/);
+});
+
+test('hermes-agent: the shipped overlay takes every value from the environment and holds no key', async () => {
+  const text = await fs.readFile(path.join(HERMES_MANAGED_DIR, 'config.yaml'), 'utf8');
+  const lines = text.split('\n').filter((l) => l.trim() && !l.trim().startsWith('#'));
+  const body = lines.join('\n');
+  assert.match(body, /provider: custom:stav-cli/);
+  assert.match(body, /default: \$\{STAV_HERMES_MODEL\}/);
+  assert.match(body, /api: \$\{STAV_HERMES_BASE_URL\}/);
+  assert.match(body, /key_env: STAV_HERMES_API_KEY/);
+  assert.match(body, /transport: chat_completions/);
+  assert.match(body, /check: false/);
+  assert.match(body, /keyless_fallback: false/);
+  assert.ok(!/sk_stav|https?:\/\//.test(body), 'no key and no address in the file');
+});
+
+test('hermes-agent: every variable that could redirect the run is removed', () => {
+  const plan = adapterFor('hermes-agent')!.plan({ gatewayUrl: 'https://gw.test', key: 'k', model: null });
+  for (const k of ['STAV_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_API_KEY', 'CUSTOM_BASE_URL', 'OPENROUTER_API_KEY', 'HERMES_INFERENCE_PROVIDER', 'HERMES_PROFILE', 'HERMES_IGNORE_USER_CONFIG']) {
+    assert.ok(plan.unset.includes(k), k);
+  }
+  assert.deepEqual(plan.unset, [...HERMES_UNSET]);
+  assert.ok(!plan.unset.some((k) => k in plan.env), 'nothing set is also removed');
+  assert.equal(resolveApp('hermes'), 'hermes-agent');
+});
+
+test('hermes-agent: not installed says where the installer is', async () => {
+  const t = deps(standardRoutes(HERMES_APP({})), { which: () => null });
+  await assert.rejects(launch({ app: 'hermes', appArgs: [] }, t.d), /hermes-agent\.nousresearch\.com\/docs\/getting-started\/quickstart/);
+  assert.equal(t.spawned.length, 0);
+});
+
+test('hermes-agent: one home per key, named by a hash and never by the key', () => {
+  const a = hermesHome('sk_stav_live_AAAA', '/home/ada');
+  const b = hermesHome('sk_stav_live_BBBB', '/home/ada');
+  assert.notEqual(a, b, 'a launch for another workspace never shares a background process');
+  assert.equal(hermesHome('sk_stav_live_AAAA', '/home/ada'), a, 'the same key finds its sessions again');
+  assert.equal(path.dirname(a), path.join('/home/ada', '.stav', 'hermes'));
+  assert.ok(!a.includes('AAAA'));
 });

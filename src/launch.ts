@@ -61,9 +61,11 @@ export const INSTALL_PACKAGE: Readonly<Record<string, string>> = {
   pi: '@earendil-works/pi-coding-agent',
 };
 
-export const INSTALL_HINT: Readonly<Record<string, string>> = Object.fromEntries(
-  Object.entries(INSTALL_PACKAGE).map(([program, pkg]) => [program, `npm install -g ${pkg}`]),
-);
+export const INSTALL_HINT: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(Object.entries(INSTALL_PACKAGE).map(([program, pkg]) => [program, `npm install -g ${pkg}`])),
+  // Not on npm: Hermes installs with its own installer, so the CLI only says where.
+  hermes: 'its installer, see https://hermes-agent.nousresearch.com/docs/getting-started/quickstart',
+};
 
 interface StoredKey {
   id: string;

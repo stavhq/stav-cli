@@ -1,0 +1,26 @@
+# The Hermes Agent settings for `stav launch hermes-agent`.
+#
+# The Stav CLI points Hermes at this folder with HERMES_MANAGED_DIR (Hermes's
+# administrator overlay, laid over its own config.yaml). Hermes expands each
+# ${VAR} from the environment of the process only, so every value comes from
+# what the CLI sets for this run. No secret is written here: the key is read
+# from STAV_HERMES_API_KEY through key_env.
+model:
+  provider: custom:stav-cli
+  default: ${STAV_HERMES_MODEL}
+providers:
+  stav-cli:
+    api: ${STAV_HERMES_BASE_URL}
+    key_env: STAV_HERMES_API_KEY
+    transport: chat_completions
+# Traffic that would not go through Stav: the daily update check at GitHub and
+# the free third-party web search fallback.
+updates:
+  check: false
+web:
+  keyless_fallback: false
+# Hermes runs each turn in a background process that keeps the key and model
+# it started with. Let it end soon after the last window closes, so the next
+# launch starts one with its own values.
+gateway:
+  unmanaged_idle_exit_seconds: 5

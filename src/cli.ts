@@ -49,6 +49,7 @@ Examples:
   stav launch kilo
   stav launch copilot -- -p "fix the failing test"
   stav launch pi
+  stav launch hermes -- -z "fix the failing test"
 `;
 
 // Every line goes through terminalText: much of it is text from the Stav API.

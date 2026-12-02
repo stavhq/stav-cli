@@ -11,6 +11,7 @@ npx @stav-ai/cli launch dsh -- "run the tests"
 npx @stav-ai/cli launch kilo
 npx @stav-ai/cli launch copilot
 npx @stav-ai/cli launch pi
+npx @stav-ai/cli launch hermes
 ```
 
 Always use the scoped name `@stav-ai/cli`. The unscoped `stav` package on npm
@@ -29,9 +30,10 @@ is not ours.
 
 It launches **Claude Code** (`claude`), **Codex** (`codex`),
 **DeepSeek Harness** (`dsh`), **Kilo Code** (`kilo`), the
-**GitHub Copilot CLI** (`copilot`) and **pi** (`pi`). If the app is
-not installed, it offers to install it with `npm install -g` and does so
-only if you say yes. With `--yes`, or with no terminal, it installs
+**GitHub Copilot CLI** (`copilot`), **pi** (`pi`) and **Hermes Agent**
+(`hermes`). If the app is not installed, it offers to install it with
+`npm install -g` and does so only if you say yes (Hermes Agent is not on
+npm: the CLI says where its installer is). With `--yes`, or with no terminal, it installs
 nothing and prints the command instead.
 
 ## What `stav launch` does
@@ -94,6 +96,23 @@ nothing and prints the command instead.
    its model catalogue or check for updates at pi.dev. pi runs the commands
    the model writes without asking. For one task without the chat screen,
    give `-p "<task>"` after `--`.
+
+   Hermes Agent runs every turn in a background process that keeps the key it
+   started with, and reads a key saved in `~/.hermes/.env` before the
+   environment. So the CLI starts Hermes with a home of its own in
+   `~/.stav/hermes` (`HERMES_HOME`), one folder per API key, so a launch for
+   another workspace never uses the key of one still open; a new key starts an
+   empty folder. Sessions, memory
+   and skills there are kept apart from your own Hermes, and `~/.hermes` is
+   not read or changed.
+   Hermes takes the provider from a settings folder that ships with the CLI
+   (`HERMES_MANAGED_DIR`). That file holds no key and no address: every value
+   comes from the environment, and the key is only in `STAV_HERMES_API_KEY`.
+   The same file turns off the update check at GitHub and the free web search
+   fallback. Hermes runs the commands the model writes; those it does not
+   judge dangerous run without asking, and they can read
+   `STAV_HERMES_API_KEY` from their environment. For one task without the chat screen,
+   give `-z "<task>"` after `--`; then every command runs without asking.
 
 The key is kept in your operating system's keychain, or in a file only you
 can read when there is no keychain. Never in your project folder.
