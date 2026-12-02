@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { COPILOT_ROUTER_MODEL, DSH_MAX_TOKENS, HERMES_MANAGED_DIR, HERMES_UNSET, hermesHome, hermesHomes, adapterFor, resolveApp, PI_DEFAULT_CONTEXT, PI_EXTENSION_FILE, PI_MAX_TOKENS, DSH_PATCH_FILE, KILO_DEFAULT_CONTEXT, KILO_MAX_OUTPUT, KILO_PROVIDER, pickerModels } from './adapters/index.js';
+import { ADAPTERS, COPILOT_ROUTER_MODEL, DSH_MAX_TOKENS, HERMES_MANAGED_DIR, HERMES_UNSET, hermesHome, hermesHomes, adapterFor, resolveApp, PI_DEFAULT_CONTEXT, PI_EXTENSION_FILE, PI_MAX_TOKENS, DSH_PATCH_FILE, KILO_DEFAULT_CONTEXT, KILO_MAX_OUTPUT, KILO_PROVIDER, pickerModels } from './adapters/index.js';
 
 import { launch } from './launch.js';
 import { deps, prompter, standardRoutes } from './testing/fakes.js';
@@ -420,7 +420,7 @@ test('Codex reads no window', async () => {
 
 test('the plan names the window before the question', async () => {
   const t = deps(standardRoutes());
-  await launch(LAUNCH, t.d);
+  await launch({ ...LAUNCH, verbose: true }, t.d);
   assert.ok(t.logs.some((l) => /CLAUDE_CODE_MAX_CONTEXT_TOKENS=<the model's largest context window/.test(l)));
 });
 
@@ -533,7 +533,7 @@ test('DeepSeek Harness: when Stav knows no window, dsh keeps its own guess and t
 
 test('DeepSeek Harness: the plan says it is the one-shot command and how to give the task', async () => {
   const t = deps(standardRoutes(DSH_APP({ default_model: 'zai-org/glm-5-2' })));
-  await launch({ app: 'deepseek-harness', appArgs: [] }, t.d);
+  await launch({ app: 'deepseek-harness', appArgs: [], verbose: true }, t.d);
   assert.ok(t.logs.some((l) => /dsh --profile headless/.test(l)));
   assert.ok(t.logs.some((l) => /the model's largest context window in your workspace, read from Stav/.test(l)), 'the preview names the window before it is read');
   assert.ok(t.logs.some((l) => /stav launch deepseek-harness -- "run the tests"/.test(l)));
@@ -631,7 +631,7 @@ test('Kilo Code: when Stav knows no window, the default is used', async () => {
 
 test('Kilo Code: the plan names the provider, the switches and the warnings', async () => {
   const t = deps(standardRoutes(KILO_APP({ default_model: 'zai-org/glm-5-2' })));
-  await launch({ app: 'kilo-code', appArgs: [] }, t.d);
+  await launch({ app: 'kilo-code', appArgs: [], verbose: true }, t.d);
   assert.ok(t.logs.some((l) => /"stav-cli" provider at https:\/\/gw\.test\/v1 as its only provider/.test(l)));
   assert.ok(t.logs.some((l) => /the model's largest context window in your workspace, read from Stav/.test(l)), 'the preview names the window before it is read');
   assert.ok(t.logs.some((l) => /KILO_TELEMETRY_LEVEL=off/.test(l)));
@@ -709,7 +709,7 @@ for (const model of [null, 'auto', '@acme/coding']) {
 
 test('GitHub Copilot: the plan names the provider, offline mode and the warning', async () => {
   const t = deps(standardRoutes(COPILOT_APP({ default_model: 'zai-org/glm-5-2' })));
-  await launch({ app: 'github-copilot', appArgs: [] }, t.d);
+  await launch({ app: 'github-copilot', appArgs: [], verbose: true }, t.d);
   assert.ok(t.logs.some((l) => /Stav at https:\/\/gw\.test\/v1 as its model provider/.test(l)));
   assert.ok(t.logs.some((l) => /COPILOT_PROVIDER_API_KEY=<the key, in the environment only>/.test(l)));
   assert.ok(t.logs.some((l) => /COPILOT_OFFLINE=true/.test(l)));
@@ -764,7 +764,7 @@ test("pi: with no model it runs on auto, with pi's default window", async () => 
 
 test('pi: the plan names the provider file, the switch and the warning', async () => {
   const t = deps(standardRoutes(PI_APP({ default_model: 'zai-org/glm-5-2' })));
-  await launch({ app: 'pi', appArgs: [] }, t.d);
+  await launch({ app: 'pi', appArgs: [], verbose: true }, t.d);
   assert.ok(t.logs.some((l) => /"stav-cli" provider at https:\/\/gw\.test\/v1, loaded from a file/.test(l)));
   assert.ok(t.logs.some((l) => /PI_OFFLINE=1/.test(l)));
   assert.ok(t.logs.some((l) => /runs the commands the model writes without asking/.test(l)), 'the person is warned before they agree');
@@ -877,7 +877,7 @@ const MODEL_LIST = {
 
 test('Kilo Code: /models offers every chat model, Router and auto the key may use; the launch model stays selected', async () => {
   const t = deps(standardRoutes({ ...KILO_APP({ default_model: 'zai-org/glm-5-2' }), ...MODEL_LIST }));
-  await launch({ app: 'kilo', appArgs: [] }, t.d);
+  await launch({ app: 'kilo', appArgs: [], verbose: true }, t.d);
   const cfg = JSON.parse((t.spawned[0].options.env as Record<string, string>).KILO_CONFIG_CONTENT) as KiloConfig;
   assert.equal(cfg.model, `${KILO_PROVIDER}/zai-org/glm-5-2`);
   const models = cfg.provider[KILO_PROVIDER].models;
@@ -1000,7 +1000,7 @@ test('hermes-agent: a key in STAV_API_KEY reaches Hermes only as STAV_HERMES_API
 
 test('hermes-agent: the plan names the home, the file and the warning', async () => {
   const t = deps(standardRoutes(HERMES_APP({})));
-  await launch({ app: 'hermes', appArgs: [] }, t.d);
+  await launch({ app: 'hermes', appArgs: [], verbose: true }, t.d);
   const text = t.logs.join('\n');
   assert.match(text, /"stav-cli" provider at https:\/\/gw\.test\/v1, set by a file that ships with the Stav CLI/);
   assert.ok(text.includes(`a Hermes home of its own in ${hermesHomes()}, one folder per API key`));
@@ -1048,4 +1048,27 @@ test('hermes-agent: one home per key, named by a hash and never by the key', () 
   assert.equal(hermesHome('sk_stav_live_AAAA', '/home/ada'), a, 'the same key finds its sessions again');
   assert.equal(path.dirname(a), path.join('/home/ada', '.stav', 'hermes'));
   assert.ok(!a.includes('AAAA'));
+});
+
+test('without --verbose the plan is short: the model and the warning, not every setting', async () => {
+  const t = deps(standardRoutes(HERMES_APP({ default_model: 'mistral-ai/mistral-large-4' })));
+  await launch({ app: 'hermes', appArgs: [] }, t.d);
+  const text = t.logs.join('\n');
+  assert.match(text, /Make a personal API key "Hermes Agent \(.+\)" with access to inference:chat, inference:models only/);
+  assert.match(text, /full access to your workspace/, 'the key warning stays');
+  assert.match(text, /Start Hermes Agent \(.+\) with:\n {2}model mistral-ai\/mistral-large-4\n/);
+  assert.match(text, /runs the commands the model writes/, 'the person is warned before they agree');
+  assert.match(text, /Add --verbose to see every setting\./);
+  assert.ok(!/Hermes home of its own|STAV_HERMES_API_KEY=|update check|stav launch hermes-agent --/.test(text), 'no detail lines');
+});
+
+test('every adapter keeps its model line and its warning in the short plan', () => {
+  for (const a of ADAPTERS) {
+    const plan = a.plan({ gatewayUrl: 'https://gw.test', key: 'sk_stav_live_K', model: 'zai-org/glm-5-2' });
+    assert.ok(plan.brief.length > 0, a.name);
+    for (const l of plan.brief) assert.ok(plan.describe.includes(l), `${a.name}: every short line is also in the full plan`);
+    for (const l of plan.describe.filter((x) => x.startsWith('note:'))) assert.ok(plan.brief.includes(l), `${a.name}: every warning is in the short plan`);
+    assert.ok(plan.brief.some((l) => l.includes('zai-org/glm-5-2')), `${a.name}: the model is named`);
+    assert.ok(!plan.brief.join(' ').includes('sk_stav_live_K'), a.name);
+  }
 });

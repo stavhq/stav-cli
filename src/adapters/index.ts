@@ -64,8 +64,10 @@ export interface LaunchPlan {
   env: Record<string, string>;
   /** Variables to remove from the child's environment. */
   unset: string[];
-  /** Lines to show before asking (never the key). */
+  /** Every setting, shown before asking with --verbose (never the key). */
   describe: string[];
+  /** The lines shown before asking without --verbose: the model and any warning the person must read before they agree (never the key). */
+  brief: string[];
 }
 
 export interface Adapter {
@@ -152,6 +154,7 @@ const claudeCode: Adapter = {
       : contextWindow === undefined && claudeNeedsWindow(model)
         ? ["CLAUDE_CODE_MAX_CONTEXT_TOKENS=<the model's largest context window in your workspace, read from Stav; a long chat then sends more tokens per turn before it is compacted>"]
         : [];
+    const modelLine = model ? `model ${model}` : "Claude Code's own default model";
     return {
       program: 'claude',
       args: [],
@@ -166,9 +169,10 @@ const claudeCode: Adapter = {
       describe: [
         `ANTHROPIC_BASE_URL=${gatewayUrl}`,
         'ANTHROPIC_AUTH_TOKEN=<the key, in the environment only>',
-        model ? `model ${model}` : "Claude Code's own default model",
+        modelLine,
         ...describeWindow,
       ],
+      brief: [modelLine],
     };
   },
   async conflicts(home = os.homedir(), cwd = process.cwd()) {
@@ -220,6 +224,7 @@ const codex: Adapter = {
       '-c', 'web_search="disabled"',
     ];
     if (model) args.push('-m', model);
+    const modelLine = model ? `model ${model}` : "Codex's own default model";
     return {
       program: 'codex',
       args,
@@ -228,8 +233,9 @@ const codex: Adapter = {
       describe: [
         `a "stav" model provider at ${base}, for this run only (your ~/.codex/config.toml is not changed)`,
         'STAV_API_KEY=<the key, in the environment only>',
-        model ? `model ${model}` : "Codex's own default model",
+        modelLine,
       ],
+      brief: [modelLine],
     };
   },
 };
@@ -276,6 +282,9 @@ const deepseekHarness: Adapter = {
       : contextWindow === undefined && namedModel(model)
         ? "the model's largest context window in your workspace, read from Stav"
         : `dsh's own context window guess (${DSH_DEFAULT_CONTEXT_WINDOW} tokens)`;
+    const modelLine = model ? `model ${model}` : 'model auto (your workspace\'s default Router)';
+    const noteLine = "note: dsh runs the commands the model writes without asking; DeepSeek's own SAFETY.md says to run it in a container or VM";
+    const taskLine = 'give the task after --, for example: stav launch deepseek-harness -- "run the tests"';
     return {
       program: 'dsh',
       args: ['--profile', 'headless', '--patch', DSH_PATCH_FILE],
@@ -292,13 +301,14 @@ const deepseekHarness: Adapter = {
       describe: [
         `the one-shot command dsh --profile headless, with a "stav-cli" model provider at ${base} for this run only (your ~/.dsh is not changed)`,
         'STAV_DSH_API_KEY=<the key, in the environment only>',
-        model ? `model ${model}` : 'model auto (your workspace\'s default Router)',
+        modelLine,
         describeWindow,
         `at most ${DSH_MAX_TOKENS} output tokens per call`,
         'DSH_TELEMETRY_MODE=DISABLED (no feedback uploads to DeepSeek)',
-        "note: dsh runs the commands the model writes without asking; DeepSeek's own SAFETY.md says to run it in a container or VM",
-        'give the task after --, for example: stav launch deepseek-harness -- "run the tests"',
+        noteLine,
+        taskLine,
       ],
+      brief: [modelLine, noteLine, taskLine],
     };
   },
 };
@@ -427,6 +437,9 @@ const kiloCode: Adapter = {
       : contextWindow === undefined && namedModel(model)
         ? "the model's largest context window in your workspace, read from Stav"
         : `a context window of ${KILO_DEFAULT_CONTEXT} tokens (Kilo Code compacts the chat by it)`;
+    const modelLine = model ? `model ${model}` : "model auto (your workspace's default Router)";
+    const agentLine = 'an agent in your Kilo config with a model of its own stops with "Model not found" for this run: Stav is the only provider';
+    const noteLine = 'note: Kilo Code runs commands and edits files. It asks before most shell commands, unless your Kilo config allows them (Kilo writes bash: allow into a config file that existed before its first start)';
     return {
       program: 'kilo',
       args: [],
@@ -442,15 +455,16 @@ const kiloCode: Adapter = {
       describe: [
         `Kilo Code with a "${KILO_PROVIDER}" provider at ${base} as its only provider, for this run only (your ~/.config/kilo is not changed)`,
         'STAV_KILO_API_KEY=<the key, in the environment only>',
-        model ? `model ${model}` : "model auto (your workspace's default Router)",
+        modelLine,
         describeWindow,
         describePicker(picker.models, picker.dropped, ctx, '/models'),
         `at most ${KILO_MAX_OUTPUT} output tokens per call`,
         'KILO_TELEMETRY_LEVEL=off, KILO_DISABLE_SESSION_INGEST=1, KILO_DISABLE_SHARE=1 (no usage data or session uploads to Kilo)',
-        'note: Kilo Code runs commands and edits files. It asks before most shell commands, unless your Kilo config allows them (Kilo writes bash: allow into a config file that existed before its first start)',
-        'an agent in your Kilo config with a model of its own stops with "Model not found" for this run: Stav is the only provider',
+        noteLine,
+        agentLine,
         'run one task without the chat screen after --, for example: stav launch kilo-code -- run "fix the failing test". kilo run refuses the shell commands it would ask about; add --auto after run to allow them without asking',
       ],
+      brief: [modelLine, noteLine, agentLine],
     };
   },
 };
@@ -490,6 +504,10 @@ const githubCopilot: Adapter = {
       COPILOT_OFFLINE: 'true',
     };
     if (routed) env.COPILOT_PROVIDER_WIRE_MODEL = id;
+    const modelLine = routed
+      ? `model ${id}${model ? '' : " (your workspace's default Router)"}, given to the CLI as ${COPILOT_ROUTER_MODEL}`
+      : `model ${id}`;
+    const noteLine = 'note: the Copilot CLI runs commands and edits files. It asks first unless you pass --allow-all-tools (COPILOT_ALLOW_ALL from your shell is removed for this run)';
     return {
       program: 'copilot',
       args: [],
@@ -516,13 +534,12 @@ const githubCopilot: Adapter = {
       describe: [
         `the Copilot CLI with Stav at ${base} as its model provider, for this run only (no provider settings are written to ~/.copilot)`,
         'COPILOT_PROVIDER_API_KEY=<the key, in the environment only>',
-        routed
-          ? `model ${id}${model ? '' : " (your workspace's default Router)"}, given to the CLI as ${COPILOT_ROUTER_MODEL}`
-          : `model ${id}`,
+        modelLine,
         'COPILOT_OFFLINE=true (no GitHub sign-in, telemetry, web tools, GitHub MCP server or auto-update)',
-        'note: the Copilot CLI runs commands and edits files. It asks first unless you pass --allow-all-tools (COPILOT_ALLOW_ALL from your shell is removed for this run)',
+        noteLine,
         'run one task without the chat screen after --, for example: stav launch github-copilot -- -p "fix the failing test". -p cannot ask, so it refuses edits and commands; add --allow-tool or --allow-all-tools after the task to allow them without asking',
       ],
+      brief: [modelLine, noteLine],
     };
   },
 };
@@ -567,6 +584,8 @@ const pi: Adapter = {
       : contextWindow === undefined && namedModel(model)
         ? "the model's largest context window in your workspace, read from Stav"
         : `a context window of ${PI_DEFAULT_CONTEXT} tokens (pi compacts the chat by it)`;
+    const modelLine = model ? `model ${model}` : "model auto (your workspace's default Router)";
+    const noteLine = 'note: pi runs the commands the model writes without asking, and those commands can read STAV_PI_API_KEY from their environment; run it in a folder or container where that is safe';
     return {
       program: 'pi',
       args: ['--extension', PI_EXTENSION_FILE, '--provider', PI_PROVIDER, '--model', id],
@@ -584,14 +603,15 @@ const pi: Adapter = {
       describe: [
         `pi with a "${PI_PROVIDER}" provider at ${base}, loaded from a file that ships with the Stav CLI, for this run only (no provider settings are written to ~/.pi/agent)`,
         'STAV_PI_API_KEY=<the key, in the environment only>',
-        model ? `model ${model}` : "model auto (your workspace's default Router)",
+        modelLine,
         describeWindow,
         describePicker(picker.models, picker.dropped, ctx, '/model'),
         `at most ${PI_MAX_TOKENS} output tokens per call`,
         'PI_OFFLINE=1 (no model catalogue refresh or update check at pi.dev)',
-        'note: pi runs the commands the model writes without asking, and those commands can read STAV_PI_API_KEY from their environment; run it in a folder or container where that is safe',
+        noteLine,
         'run one task without the chat screen after --, for example: stav launch pi -- -p "fix the failing test"',
       ],
+      brief: [modelLine, noteLine],
     };
   },
   async conflicts(home = os.homedir(), cwd = process.cwd(), env = process.env, appArgs = []) {
@@ -689,6 +709,8 @@ const hermesAgent: Adapter = {
     const base = `${gatewayUrl}/v1`;
     const id = model ?? 'auto';
     const home = hermesHome(key);
+    const modelLine = model ? `model ${model}` : "model auto (your workspace's default Router)";
+    const noteLine = 'note: Hermes runs the commands the model writes. Commands it does not judge dangerous run without asking, and with -z every command runs without asking. Those commands can read STAV_HERMES_API_KEY from their environment; run it in a folder or container where that is safe';
     return {
       program: 'hermes',
       args: ['--provider', `custom:${HERMES_PROVIDER}`, '-m', id],
@@ -704,12 +726,13 @@ const hermesAgent: Adapter = {
         `Hermes Agent with a "${HERMES_PROVIDER}" provider at ${base}, set by a file that ships with the Stav CLI, for this run only`,
         `a Hermes home of its own in ${hermesHomes()}, one folder per API key (a new key starts an empty one): sessions, memory and skills there are kept apart from your own Hermes, and ~/.hermes is not read or changed`,
         'STAV_HERMES_API_KEY=<the key, in the environment only>',
-        model ? `model ${model}` : "model auto (your workspace's default Router)",
+        modelLine,
         "Hermes reads each model's context window from Stav",
         'no update check at GitHub and no free third-party web search fallback (both would go around Stav)',
-        'note: Hermes runs the commands the model writes. Commands it does not judge dangerous run without asking, and with -z every command runs without asking. Those commands can read STAV_HERMES_API_KEY from their environment; run it in a folder or container where that is safe',
+        noteLine,
         'run one task without the chat screen after --, for example: stav launch hermes-agent -- -z "fix the failing test"',
       ],
+      brief: [modelLine, noteLine],
     };
   },
 };

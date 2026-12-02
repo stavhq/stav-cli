@@ -26,7 +26,7 @@ is not ours.
 | `stav whoami` | Who you are, and which workspace |
 | `stav workspace [<slug>]` | Show your workspaces, or choose one |
 | `stav apps` | The apps this CLI can launch |
-| `stav launch <app> [--model <id>] [--workspace <slug>] [--yes] [-- <app arguments>]` | Start an app on Stav |
+| `stav launch <app> [--model <id>] [--workspace <slug>] [--yes] [--verbose] [-- <app arguments>]` | Start an app on Stav |
 
 It launches **Claude Code** (`claude`), **Codex** (`codex`),
 **DeepSeek Harness** (`dsh`), **Kilo Code** (`kilo`), the
@@ -39,7 +39,9 @@ nothing and prints the command instead.
 ## What `stav launch` does
 
 1. Checks the app can be launched, and that your workspace has credits.
-2. Shows what it will do, and asks once.
+2. Shows what it will do, and asks once: the workspace, the key, the model
+   and any warning about the app. `--verbose` shows every setting it gives
+   the app.
 3. Makes an API key for the app, or uses the one it saved last time:
    - a personal key, under your workspace's key policy; if that policy
      refuses it and you are an owner or admin, a workspace key instead;

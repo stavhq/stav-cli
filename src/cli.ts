@@ -5,7 +5,7 @@
  *   stav login | logout | whoami
  *   stav workspace [<slug>]
  *   stav apps
- *   stav launch <app> [--model <id>] [--workspace <slug>] [--yes] [-- <app arguments>]
+ *   stav launch <app> [--model <id>] [--workspace <slug>] [--yes] [--verbose] [-- <app arguments>]
  *
  * No telemetry (spec B.9).
  */
@@ -38,6 +38,7 @@ Launch options:
   --model <id>       The model, e.g. zai-org/glm-5-2 (default: the app's Stav default)
   --workspace <slug> The workspace to use for this run
   --yes              Do not ask before making the key
+  --verbose          Show every setting before starting the app
 
 Environment:
   STAV_API_KEY       Use this key; no sign-in and no key is made
@@ -67,6 +68,7 @@ async function main(argv: string[]): Promise<number> {
       model: { type: 'string' },
       workspace: { type: 'string' },
       yes: { type: 'boolean', short: 'y' },
+      verbose: { type: 'boolean' },
       'forget-keys': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' },
@@ -191,7 +193,7 @@ async function main(argv: string[]): Promise<number> {
         platform: process.platform,
         cwd: process.cwd(),
       };
-      return launch({ app, model: values.model, workspace: values.workspace, yes: values.yes, appArgs }, deps);
+      return launch({ app, model: values.model, workspace: values.workspace, yes: values.yes, verbose: values.verbose, appArgs }, deps);
     }
     default:
       err(`Unknown command "${command}".\n`);

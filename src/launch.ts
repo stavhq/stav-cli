@@ -27,6 +27,8 @@ export interface LaunchOptions {
   model?: string;
   workspace?: string;
   yes?: boolean;
+  /** Show every setting before asking, not only the model and the warnings. */
+  verbose?: boolean;
   appArgs: string[];
 }
 
@@ -288,36 +290,41 @@ export async function settleKey(plan: Plan, d: Deps): Promise<string> {
   return made.full_key;
 }
 
-export function describePlan(plan: Plan, launch: LaunchPlan, appArgs: string[], storeKind: Store['kind'] = 'keychain'): string[] {
+export function describePlan(
+  plan: Plan,
+  launch: LaunchPlan,
+  appArgs: string[],
+  storeKind: Store['kind'] = 'keychain',
+  verbose = false,
+): string[] {
   const lines: string[] = [];
   if (plan.workspace) lines.push(`Workspace: ${plan.workspace.name}`);
+  const keep = storeKind === 'keychain'
+    ? 'keep it in your keychain (never in this folder)'
+    : 'keep it in a file only you can read (no keychain here; never in this folder)';
   if ('create' in plan.key) {
     // A Stav that does not yet limit personal keys makes this key with
     // full access, so this is said before the question, not after.
     lines.push(
-      `Make a personal API key "${plan.key.name}" for ${plan.adapter.displayName}, asking for access to ${plan.adapter.scopes.join(', ')} only. If Stav cannot limit personal keys yet, the key has full access to your workspace.`,
+      `Make a personal API key "${plan.key.name}" with access to ${plan.adapter.scopes.join(', ')} only, and ${keep} for next time. If Stav cannot limit personal keys yet, the key has full access to your workspace.`,
     );
     if (plan.key.orWorkspaceKey) {
       lines.push(`If ${plan.workspace!.name} does not allow personal keys, make a workspace API key with the same name and access instead.`);
     }
-    lines.push(
-      storeKind === 'keychain'
-        ? 'Keep it in your keychain (never in this folder), and use it next time.'
-        : 'Keep it in a file only you can read (no keychain here; never in this folder), and use it next time.',
-    );
   } else {
     lines.push(plan.key.source === 'env' ? 'Use the key in STAV_API_KEY.' : `Use your saved ${plan.adapter.displayName} key.`);
   }
   lines.push(`Start ${plan.adapter.displayName} (${plan.programPath}) with:`);
-  for (const l of launch.describe) lines.push(`  ${l}`);
+  for (const l of verbose ? launch.describe : launch.brief) lines.push(`  ${l}`);
   if (appArgs.length) lines.push(`  your arguments: ${appArgs.join(' ')}`);
+  if (!verbose) lines.push('Add --verbose to see every setting.');
   return lines;
 }
 
 export async function launch(opts: LaunchOptions, d: Deps): Promise<number> {
   const plan = await planLaunch(opts, d);
   const preview = plan.adapter.plan({ gatewayUrl: d.cfg.gatewayUrl, key: '<key>', model: plan.model });
-  for (const line of describePlan(plan, preview, opts.appArgs, d.store.kind)) d.log(line);
+  for (const line of describePlan(plan, preview, opts.appArgs, d.store.kind, opts.verbose)) d.log(line);
   const changes = 'create' in plan.key;
   if (!opts.yes) {
     if (!d.prompter.interactive) {
