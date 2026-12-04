@@ -11,6 +11,7 @@ import { accessSync, constants, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { suggestApp } from './app-names.js';
 import { adapterForApp, MODEL_RE, resolveApp, type Adapter, type ChatModel, type LaunchPlan } from './adapters/index.js';
 import type { Config } from './config.js';
 import { StavError } from './errors.js';
@@ -18,6 +19,7 @@ import type { Fetch } from './http.js';
 import { confirm, type Prompter } from './prompt.js';
 import { Stav, type PublicApp } from './stav.js';
 import { appKeyName, saveAppKey, type Store } from './store/index.js';
+import { updateCommand } from './update-check.js';
 import { compareVersions } from './version-compare.js';
 import { VERSION } from './version.js';
 import { chooseWorkspace } from './workspace.js';
@@ -112,7 +114,8 @@ async function checkLaunch(opts: LaunchOptions, d: Deps): Promise<Omit<Plan, 'pr
   }
   const slug = resolveApp(opts.app);
   const adapter = adapterForApp(slug);
-  if (!adapter) throw new StavError(`The Stav CLI cannot launch "${opts.app}". Run stav apps to see the apps it can.`, 'unknown_app');
+  const hint = adapter ? null : suggestApp(opts.app);
+  if (!adapter) throw new StavError(`The Stav CLI cannot launch "${opts.app}".${hint ? ` Did you mean "${hint}"?` : ''} Run stav apps to see the apps it can.`, 'unknown_app');
 
   const stav = new Stav(d.cfg, d.fetchFn);
   const app = await stav.app(slug);
@@ -212,10 +215,10 @@ function checkLaunchable(app: PublicApp | null, adapter: Adapter, slug: string):
     throw new StavError(`${adapter.displayName} cannot be launched with the Stav CLI yet. See https://stav.ai/apps/${slug} to set it up by hand.`, 'not_launchable');
   }
   if (r.adapter !== adapter.name) {
-    throw new StavError(`Stav launches ${adapter.displayName} in a way this CLI does not know. Update it: npx @stav-ai/cli@latest`, 'update_cli');
+    throw new StavError(`Stav launches ${adapter.displayName} in a way this CLI does not know. Update it: ${updateCommand()}`, 'update_cli');
   }
   if (compareVersions(VERSION, r.min_cli) < 0) {
-    throw new StavError(`Launching ${adapter.displayName} needs Stav CLI ${r.min_cli} or newer (this is ${VERSION}). Update it: npx @stav-ai/cli@latest`, 'update_cli');
+    throw new StavError(`Launching ${adapter.displayName} needs Stav CLI ${r.min_cli} or newer (this is ${VERSION}). Update it: ${updateCommand()}`, 'update_cli');
   }
 }
 

@@ -7,12 +7,14 @@
  *   stav apps
  *   stav launch <app> [--model <id>] [--workspace <slug>] [--yes] [--verbose] [-- <app arguments>]
  *
- * No telemetry (spec B.9).
+ * No telemetry (spec B.9). Once a day it asks npm for the newest version
+ * (update-check.ts).
  */
 
 import { parseArgs } from 'node:util';
 
 import { ADAPTERS } from './adapters/index.js';
+import { appsTable, type AppRow } from './app-names.js';
 import { agentCommand, TIMES } from './agent/index.js';
 import { accessToken, defaultIO, login, logout } from './auth/session.js';
 import { loadConfig } from './config.js';
@@ -22,6 +24,7 @@ import { askHere, terminal } from './prompt.js';
 import { terminalText } from './terminal-text.js';
 import { Stav } from './stav.js';
 import { forgetAppKeys, openStore, readSettings, writeSetting } from './store/index.js';
+import { updateNotice } from './update-check.js';
 import { VERSION } from './version.js';
 import { chooseWorkspace } from './workspace.js';
 
@@ -32,7 +35,7 @@ Usage:
   stav logout [--forget-keys] Remove the sign-in from this machine
   stav whoami                 Who you are, and which workspace
   stav workspace [<slug>]     Show your workspaces, or choose one
-  stav apps                   The apps this CLI can launch
+  stav apps                   The apps this CLI can launch, and their names
   stav launch <app> [options] [-- <app arguments>]
 
 Launch options:
@@ -43,6 +46,7 @@ Launch options:
 
 Environment:
   STAV_API_KEY       Use this key; no sign-in and no key is made
+  STAV_NO_UPDATE_CHECK=1  Do not ask npm for a newer version
 
 Examples:
   stav launch claude
@@ -109,6 +113,8 @@ async function main(argv: string[]): Promise<number> {
       },
     });
   }
+  // Before the command: an app that is started takes over the terminal.
+  for (const line of await updateNotice({ fetchFn, env: process.env, isTerminal: Boolean(process.stderr.isTTY) })) err(line);
   const store = await openStore();
   const stav = new Stav(cfg, fetchFn);
   const token = () => accessToken(fetchFn, cfg, store);
@@ -190,13 +196,15 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case 'apps': {
+      const rows: AppRow[] = [];
       for (const a of ADAPTERS) {
         for (const slug of a.apps) {
           const app = await stav.app(slug).catch(() => null);
-          const state = app?.cli_available ? 'ready' : 'not launchable yet';
-          out(`${slug.padEnd(14)} ${a.displayName.padEnd(14)} ${state}`);
+          rows.push({ slug, displayName: a.displayName, ready: Boolean(app?.cli_available) });
         }
       }
+      for (const line of appsTable(rows)) out(line);
+      out('\nStart one with its name or its long name, for example: stav launch claude');
       return 0;
     }
     case 'launch': {

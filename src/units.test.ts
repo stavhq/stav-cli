@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { ADAPTERS, ADAPTER_LIST, adapterForApp, resolveApp } from './adapters/index.js';
+import { appsTable, shortName, suggestApp } from './app-names.js';
 import { challengeOf, newVerifier } from './auth/pkce.js';
 import { loadConfig } from './config.js';
 import { readError, StavError } from './errors.js';
@@ -57,6 +58,21 @@ test('claude is an alias of claude-code; each app has its adapter', () => {
   assert.equal(resolveApp('Codex'), 'codex');
   assert.equal(adapterForApp('claude-code')?.program, 'claude');
   assert.equal(adapterForApp('openclaw'), undefined);
+});
+
+test('a name that is nearly right gets a hint; another app does not', () => {
+  for (const [typed, meant] of [['claud', 'claude'], ['cluade', 'claude'], ['Claude-cod', 'claude-code'], ['kilocode', 'kilo-code'], ['copilt', 'copilot'], ['github', 'github-copilot'], ['deepseek', 'deepseek-harness'], ['hermis', 'hermes']]) {
+    assert.equal(suggestApp(typed), meant, typed);
+  }
+  for (const typed of ['openclaw', 'cline', 'aider', 'x', 'p', '', 'a'.repeat(5000)]) assert.equal(suggestApp(typed), null, typed.slice(0, 20));
+});
+
+test('stav apps shows the short name first, and every name it shows can be launched', () => {
+  const lines = appsTable(ADAPTERS.flatMap((a) => a.apps.map((slug) => ({ slug, displayName: a.displayName, ready: slug !== 'pi' }))));
+  assert.match(lines[1], /^claude +claude-code +Claude Code +ready$/);
+  assert.match(lines.find((l) => l.startsWith('pi'))!, /^pi +pi +not launchable yet$/);
+  assert.equal(new Set(lines.map((l) => l.search(/(STATE|ready|not launchable yet)$/))).size, 1);
+  for (const a of ADAPTERS) for (const slug of a.apps) assert.equal(resolveApp(shortName(slug) ?? slug), slug);
 });
 
 test('every compiled adapter is in adapters.json with the same apps, and the reverse', () => {

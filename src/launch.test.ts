@@ -192,6 +192,14 @@ test('R-21: more than one workspace and no terminal is a refusal, never a guess'
   await assert.rejects(launch({ ...LAUNCH, yes: true }, t.d), (e: StavError) => e.code === 'workspace_required');
 });
 
+test('a mistyped app is refused with a hint, and nothing is started', async () => {
+  const t = deps(standardRoutes());
+  await assert.rejects(launch({ app: 'claud', appArgs: [] }, t.d), (e: StavError) => e.code === 'unknown_app' && /Did you mean "claude"\?/.test(e.message));
+  await assert.rejects(launch({ app: 'openclaw', appArgs: [] }, t.d), (e: StavError) => e.code === 'unknown_app' && !/Did you mean/.test(e.message));
+  assert.equal(t.calls.length, 0);
+  assert.equal(t.spawned.length, 0);
+});
+
 test('a bad model id never reaches the app', async () => {
   const t = deps(standardRoutes());
   await assert.rejects(launch({ ...LAUNCH, model: 'x; rm -rf ~' }, t.d), (e: StavError) => e.code === 'bad_model');

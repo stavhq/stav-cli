@@ -25,7 +25,7 @@ is not ours.
 | `stav logout` | Remove the sign-in from this machine |
 | `stav whoami` | Who you are, and which workspace |
 | `stav workspace [<slug>]` | Show your workspaces, or choose one |
-| `stav apps` | The apps this CLI can launch |
+| `stav apps` | The apps this CLI can launch, and the names you can type for each |
 | `stav launch <app> [--model <id>] [--workspace <slug>] [--yes] [--verbose] [-- <app arguments>]` | Start an app on Stav |
 
 It launches **Claude Code** (`claude`), **Codex** (`codex`),
@@ -139,7 +139,13 @@ macOS and Linux. Windows is not supported yet: use WSL.
 ## Privacy
 
 The CLI sends no telemetry. It talks only to `stav.ai`, `api.stav.ai` and
-`auth.stav.ai`, and with `stav agent` to `relay.stav.ai`.
+`auth.stav.ai`, and with `stav agent` to `relay.stav.ai`, with one exception:
+at most once a day it asks the npm registry (`registry.npmjs.org`) for the
+newest version number, so it can tell you when there is an update. That
+request holds no key, no account and nothing about your use; like any
+request, it shows npm your IP address. Set `STAV_NO_UPDATE_CHECK=1` to turn it
+off. It is also off in CI, when the output is not a terminal, and for
+`stav agent`. (If you say yes to installing an app, npm installs it.)
 
 ## Source and releases
 
