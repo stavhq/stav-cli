@@ -66,8 +66,10 @@ export interface LaunchPlan {
   unset: string[];
   /** Every setting, shown before asking with --verbose (never the key). */
   describe: string[];
-  /** The lines shown before asking without --verbose: the model and any warning the person must read before they agree (never the key). */
-  brief: string[];
+  /** The model it starts with, as one phrase ("model zai-org/glm-5-2"), for the short plan shown without --verbose. */
+  summary: string;
+  /** One short warning for the short plan when the app runs commands or edits files (the full note is in describe). */
+  warning?: string;
 }
 
 export interface Adapter {
@@ -114,11 +116,39 @@ function claudeKnows(model: string): boolean {
  * served).
  */
 function claudeNeedsWindow(model: string | null): model is string {
-  return model !== null && model !== 'auto' && !model.startsWith('@') && !claudeKnows(model);
+  return model !== null && !isRouted(model) && !claudeKnows(model);
 }
 
-/** A model id as the gateway takes it; mirrors launch_recipes.MODEL_RE. */
-export const MODEL_RE = /^[a-z0-9@][a-z0-9._/@:-]{0,127}$/;
+/**
+ * A model id as the gateway takes it; mirrors launch_recipes.MODEL_RE. Lower
+ * case, except a rule after the name: auto:eu, @workspace/router:L3.
+ */
+export const MODEL_RE = /^(?=.{1,128}$)[a-z0-9@][a-z0-9._/@:-]*(?::(?:[Ee][Uu]|[Ee][Ee][Aa]|[Ll][1-4]))?$/;
+
+/** "auto" or an @workspace/router, with or without a rule after it (auto:L3). */
+export function isRouted(model: string): boolean {
+  return model === 'auto' || model.startsWith('auto:') || model.startsWith('@');
+}
+
+/**
+ * The window Claude Code is given for "auto" or a Router. It has none of its
+ * own, and Claude Code 2.1.336 assumes 1 million tokens for a name it does
+ * not know, so it would compact far too late. 200,000 is the value the app
+ * test of auto:eea proved.
+ */
+export const CLAUDE_ROUTED_CONTEXT = 200_000;
+
+/**
+ * The output cap for one model: what the app test proved, but at most a
+ * quarter of the context window, so the prompt still fits on a small model.
+ * A reasoning model spends these tokens on its thinking too: with 16,384,
+ * Kilo Code and pi ran out before they wrote any code. Stav lowers it to an
+ * endpoint's own cap and names that in X-Stav-Clamped-Params.
+ * pi-stav-provider.js has the same quarter rule.
+ */
+function outputCap(max: number, contextWindow: number): number {
+  return Math.min(max, Math.floor(contextWindow / 4));
+}
 
 const claudeCode: Adapter = {
   name: 'claude-code',
@@ -142,6 +172,7 @@ const claudeCode: Adapter = {
       // Claude Code does not know a non-Claude model's window and assumes
       // 200k. The real one lets it compact at the right point.
       if (contextWindow && claudeNeedsWindow(model)) env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(contextWindow);
+      if (isRouted(model)) env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(CLAUDE_ROUTED_CONTEXT);
     }
     // A window from the person's own shell (another gateway, another model)
     // must never reach a Stav launch: with none from Stav, whatever the
@@ -150,7 +181,7 @@ const claudeCode: Adapter = {
     // The preview runs before the key exists, so the window is not known
     // yet (contextWindow undefined): it is named, not given.
     const describeWindow = env.CLAUDE_CODE_MAX_CONTEXT_TOKENS
-      ? [`CLAUDE_CODE_MAX_CONTEXT_TOKENS=${env.CLAUDE_CODE_MAX_CONTEXT_TOKENS} (the model's context window in your workspace)`]
+      ? [`CLAUDE_CODE_MAX_CONTEXT_TOKENS=${env.CLAUDE_CODE_MAX_CONTEXT_TOKENS} (${model && isRouted(model) ? 'a Router picks the model, so this is a fixed value' : "the model's context window in your workspace"})`]
       : contextWindow === undefined && claudeNeedsWindow(model)
         ? ["CLAUDE_CODE_MAX_CONTEXT_TOKENS=<the model's largest context window in your workspace, read from Stav; a long chat then sends more tokens per turn before it is compacted>"]
         : [];
@@ -172,7 +203,7 @@ const claudeCode: Adapter = {
         modelLine,
         ...describeWindow,
       ],
-      brief: [modelLine],
+      summary: modelLine,
     };
   },
   async conflicts(home = os.homedir(), cwd = process.cwd()) {
@@ -235,7 +266,7 @@ const codex: Adapter = {
         'STAV_API_KEY=<the key, in the environment only>',
         modelLine,
       ],
-      brief: [modelLine],
+      summary: modelLine,
     };
   },
 };
@@ -254,7 +285,7 @@ export const DSH_MAX_TOKENS = 32_000;
 
 /** A named model, not "auto" or an @workspace/router. */
 function namedModel(model: string | null): model is string {
-  return model !== null && model !== 'auto' && !model.startsWith('@');
+  return model !== null && !isRouted(model);
 }
 
 const deepseekHarness: Adapter = {
@@ -308,7 +339,8 @@ const deepseekHarness: Adapter = {
         noteLine,
         taskLine,
       ],
-      brief: [modelLine, noteLine, taskLine],
+      summary: modelLine,
+      warning: 'DeepSeek Harness runs commands without asking.',
     };
   },
 };
@@ -369,11 +401,10 @@ function describePicker(models: readonly ChatModel[], dropped: number, ctx: Pick
 export const KILO_PROVIDER = 'stav-cli';
 
 /**
- * The output cap Kilo Code sends as max_tokens on every call (limit.output).
- * 16,384 is the value the app test proved; Stav lowers it to an endpoint's
- * own cap and names that in X-Stav-Clamped-Params.
+ * The most output tokens given per call (limit.output; see outputCap). Kilo
+ * Code 7.8.40 itself sends at most 32,000 as max_tokens.
  */
-export const KILO_MAX_OUTPUT = 16_384;
+export const KILO_MAX_OUTPUT = 65_536;
 
 /**
  * The context window given for auto, a Router, or a model Stav knows no
@@ -415,7 +446,7 @@ const kiloCode: Adapter = {
     // Kilo's model picker (/models) offers them all; the launch's model is
     // the one selected.
     const sdk = '@ai-sdk/openai-compatible';
-    const entry = (m: ChatModel) => ({ name: m.id, provider: { npm: sdk, api: base }, limit: { context: m.contextWindow ?? KILO_DEFAULT_CONTEXT, output: KILO_MAX_OUTPUT } });
+    const entry = (m: ChatModel) => ({ name: m.id, provider: { npm: sdk, api: base }, limit: { context: m.contextWindow ?? KILO_DEFAULT_CONTEXT, output: outputCap(KILO_MAX_OUTPUT, m.contextWindow ?? KILO_DEFAULT_CONTEXT) } });
     const picker = pickerModels(ctx, KILO_DEFAULT_CONTEXT, (m) => JSON.stringify({ [m.id]: entry(m) }).length);
     const config = {
       model: ref,
@@ -464,7 +495,8 @@ const kiloCode: Adapter = {
         agentLine,
         'run one task without the chat screen after --, for example: stav launch kilo-code -- run "fix the failing test". kilo run refuses the shell commands it would ask about; add --auto after run to allow them without asking',
       ],
-      brief: [modelLine, noteLine, agentLine],
+      summary: modelLine,
+      warning: 'Kilo Code runs commands and edits files; it asks before most commands.',
     };
   },
 };
@@ -539,7 +571,8 @@ const githubCopilot: Adapter = {
         noteLine,
         'run one task without the chat screen after --, for example: stav launch github-copilot -- -p "fix the failing test". -p cannot ask, so it refuses edits and commands; add --allow-tool or --allow-all-tools after the task to allow them without asking',
       ],
-      brief: [modelLine, noteLine],
+      summary: modelLine,
+      warning: 'The Copilot CLI runs commands and edits files; it asks first.',
     };
   },
 };
@@ -550,8 +583,8 @@ export const PI_EXTENSION_FILE = fileURLToPath(new URL('./pi-stav-provider.js', 
 /** The provider id the pi adapter registers; one only the CLI uses. */
 export const PI_PROVIDER = 'stav-cli';
 
-/** The output cap pi sends as max_completion_tokens (the value the app test proved). */
-export const PI_MAX_TOKENS = 16_384;
+/** The most output tokens pi asks for per call (the value the app test proved; see outputCap, which the extension applies per model). */
+export const PI_MAX_TOKENS = 65_536;
 
 /** The context window given for auto, a Router, or a model Stav knows none for (pi's own default). */
 export const PI_DEFAULT_CONTEXT = 128_000;
@@ -611,7 +644,8 @@ const pi: Adapter = {
         noteLine,
         'run one task without the chat screen after --, for example: stav launch pi -- -p "fix the failing test"',
       ],
-      brief: [modelLine, noteLine],
+      summary: modelLine,
+      warning: 'pi runs commands without asking.',
     };
   },
   async conflicts(home = os.homedir(), cwd = process.cwd(), env = process.env, appArgs = []) {
@@ -690,6 +724,11 @@ export const HERMES_UNSET = [
   'HERMES_YOLO_MODE', 'HERMES_SAFE_MODE', 'HERMES_IGNORE_USER_CONFIG', 'HERMES_ACCEPT_HOOKS',
 ] as const;
 
+/** A named model with a rule after it (zai-org/glm-5-2:eu). */
+function modelWithRule(model: string | null): boolean {
+  return namedModel(model) && /:(?:eu|eea|l[1-4])$/i.test(model);
+}
+
 const hermesAgent: Adapter = {
   name: 'hermes-agent',
   apps: ['hermes-agent'],
@@ -727,12 +766,19 @@ const hermesAgent: Adapter = {
         `a Hermes home of its own in ${hermesHomes()}, one folder per API key (a new key starts an empty one): sessions, memory and skills there are kept apart from your own Hermes, and ~/.hermes is not read or changed`,
         'STAV_HERMES_API_KEY=<the key, in the environment only>',
         modelLine,
-        "Hermes reads each model's context window from Stav",
+        // Hermes looks the name up in GET /v1/models, which lists a model
+        // without a rule, and then takes the first id the name contains.
+        modelWithRule(model)
+          ? "Hermes does not find a model name with a rule in Stav's list and may use another model's context window; to be sure, put the rule on a Router and use @workspace/router"
+          : "Hermes reads each model's context window from Stav",
         'no update check at GitHub and no free third-party web search fallback (both would go around Stav)',
         noteLine,
         'run one task without the chat screen after --, for example: stav launch hermes-agent -- -z "fix the failing test"',
       ],
-      brief: [modelLine, noteLine],
+      summary: modelLine,
+      warning: modelWithRule(model)
+        ? `Hermes Agent can run commands without asking, and it may use another model's context window for ${model}.`
+        : 'Hermes Agent can run commands without asking.',
     };
   },
 };

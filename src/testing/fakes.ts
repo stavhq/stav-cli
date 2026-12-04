@@ -10,6 +10,7 @@ import { MemoryStore } from '../store/index.js';
 export const CFG: Config = {
   apiUrl: 'https://portal.test',
   gatewayUrl: 'https://gw.test',
+  relayUrl: 'wss://relay.test',
   auth0Domain: 'auth.test',
   auth0ClientId: 'cli-client',
   auth0Audience: 'https://api.test/',

@@ -9,6 +9,8 @@ export interface Config {
   apiUrl: string;
   /** The gateway origin that serves /v1/* (inference, the public catalogue). */
   gatewayUrl: string;
+  /** The relay that carries `stav agent` views; only its origin. */
+  relayUrl: string;
   auth0Domain: string;
   auth0ClientId: string;
   auth0Audience: string;
@@ -25,6 +27,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     apiUrl: trim(env.STAV_API_URL, 'https://stav.ai'),
     gatewayUrl: trim(env.STAV_GATEWAY_URL, 'https://api.stav.ai'),
+    relayUrl: trim(env.STAV_RELAY_URL, 'wss://relay.stav.ai'),
     auth0Domain: trim(env.STAV_AUTH0_DOMAIN, 'auth.stav.ai'),
     auth0ClientId: trim(env.STAV_AUTH0_CLIENT_ID, PROD_AUTH0_CLIENT_ID),
     auth0Audience: trim(env.STAV_AUTH0_AUDIENCE, 'https://api.stav.ai') + '/',

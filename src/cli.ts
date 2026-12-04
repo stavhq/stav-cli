@@ -13,11 +13,12 @@
 import { parseArgs } from 'node:util';
 
 import { ADAPTERS } from './adapters/index.js';
+import { agentCommand, TIMES } from './agent/index.js';
 import { accessToken, defaultIO, login, logout } from './auth/session.js';
 import { loadConfig } from './config.js';
 import { StavError } from './errors.js';
 import { launch, runChild, which, type Deps } from './launch.js';
-import { terminal } from './prompt.js';
+import { askHere, terminal } from './prompt.js';
 import { terminalText } from './terminal-text.js';
 import { Stav } from './stav.js';
 import { forgetAppKeys, openStore, readSettings, writeSetting } from './store/index.js';
@@ -38,7 +39,7 @@ Launch options:
   --model <id>       The model, e.g. zai-org/glm-5-2 (default: the app's Stav default)
   --workspace <slug> The workspace to use for this run
   --yes              Do not ask before making the key
-  --verbose          Show every setting before starting the app
+  --verbose          Show the key's access, every setting and the app's warnings
 
 Environment:
   STAV_API_KEY       Use this key; no sign-in and no key is made
@@ -85,8 +86,30 @@ async function main(argv: string[]): Promise<number> {
   }
 
   const cfg = loadConfig();
-  const store = await openStore();
   const fetchFn = fetch;
+  if (command === 'agent') {
+    // Before the store is opened: pair and watch refuse first.
+    return agentCommand([...rest, ...appArgs], {
+      cfg, fetchFn, openStore, env: process.env, times: TIMES,
+      isTerminal: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+      token: (s) => accessToken(fetchFn, cfg, s),
+      workspace: async (s) => {
+        const stored = (await readSettings()).workspace;
+        if (!values.workspace) return stored;
+        const t = await accessToken(fetchFn, cfg, s);
+        return t ? (await chooseWorkspace(await new Stav(cfg, fetchFn).workspaces(t), values.workspace, stored, terminal)).id : stored;
+      },
+      ask: askHere,
+      openBrowser: defaultIO.open,
+      write: (text) => new Promise((resolve, reject) => process.stdout.write(text, (e) => (e ? reject(e) : resolve()))),
+      columns: () => process.stdout.columns || 80,
+      onInterrupt: (fn) => {
+        process.on('SIGINT', fn);
+        return () => process.off('SIGINT', fn);
+      },
+    });
+  }
+  const store = await openStore();
   const stav = new Stav(cfg, fetchFn);
   const token = () => accessToken(fetchFn, cfg, store);
 

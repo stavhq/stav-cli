@@ -29,6 +29,7 @@ export async function request<T>(fetchFn: Fetch, url: string, opts: RequestOptio
   if (opts.teamId) headers['X-Team-Id'] = opts.teamId;
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
   let res: Response;
+  let text: string;
   try {
     res = await fetchFn(url, {
       method: opts.method ?? (opts.body !== undefined ? 'POST' : 'GET'),
@@ -36,10 +37,10 @@ export async function request<T>(fetchFn: Fetch, url: string, opts: RequestOptio
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
     });
+    text = await res.text();
   } catch (err) {
     throw new StavError(`Could not reach ${new URL(url).host}: ${err instanceof Error ? err.message : String(err)}`, 'network');
   }
-  const text = await res.text();
   let body: unknown = text;
   try {
     body = text ? JSON.parse(text) : null;

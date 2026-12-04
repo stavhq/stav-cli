@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { ADAPTERS, COPILOT_ROUTER_MODEL, DSH_MAX_TOKENS, HERMES_MANAGED_DIR, HERMES_UNSET, hermesHome, hermesHomes, adapterFor, resolveApp, PI_DEFAULT_CONTEXT, PI_EXTENSION_FILE, PI_MAX_TOKENS, DSH_PATCH_FILE, KILO_DEFAULT_CONTEXT, KILO_MAX_OUTPUT, KILO_PROVIDER, pickerModels } from './adapters/index.js';
+import { ADAPTERS, CLAUDE_ROUTED_CONTEXT, COPILOT_ROUTER_MODEL, isRouted, MODEL_RE, DSH_MAX_TOKENS, HERMES_MANAGED_DIR, HERMES_UNSET, hermesHome, hermesHomes, adapterFor, resolveApp, PI_DEFAULT_CONTEXT, PI_EXTENSION_FILE, PI_MAX_TOKENS, DSH_PATCH_FILE, KILO_DEFAULT_CONTEXT, KILO_MAX_OUTPUT, KILO_PROVIDER, pickerModels } from './adapters/index.js';
 
 import { launch } from './launch.js';
 import { deps, prompter, standardRoutes } from './testing/fakes.js';
@@ -129,14 +129,14 @@ test('a MEMBER refused by policy gets no workspace key', async () => {
   assert.ok(!t.calls.some((c) => c.path === 'portal.test/api/api-keys/'));
 });
 
-test('the plan for an ADMIN names the workspace key as the fallback; a MEMBER is told nothing of it', async () => {
+test('the verbose plan for an ADMIN names the workspace key as the fallback; a MEMBER is told nothing of it', async () => {
   const a = deps(standardRoutes());
-  await launch(LAUNCH, a.d);
+  await launch({ ...LAUNCH, verbose: true }, a.d);
   assert.ok(a.logs.some((l) => /does not allow personal keys, make a workspace API key/.test(l)));
   const m = deps(standardRoutes({
     'GET portal.test/api/auth/me': () => ({ body: { email: 'm@acme.test', team_role: 'MEMBER' } }),
   }));
-  await launch(LAUNCH, m.d);
+  await launch({ ...LAUNCH, verbose: true }, m.d);
   assert.ok(!m.logs.some((l) => /workspace API key/.test(l)));
 });
 
@@ -195,6 +195,22 @@ test('R-21: more than one workspace and no terminal is a refusal, never a guess'
 test('a bad model id never reaches the app', async () => {
   const t = deps(standardRoutes());
   await assert.rejects(launch({ ...LAUNCH, model: 'x; rm -rf ~' }, t.d), (e: StavError) => e.code === 'bad_model');
+});
+
+test('a model id may end in one rule, in any letter case, and nothing else is upper case', () => {
+  for (const ok of ['auto:eu', 'auto:L3', 'auto:l3', 'auto:EEA', '@acme/coding:L2', 'zai-org/glm-5-2:eu', 'gemma3:27b:L1', 'zai-org/glm-5-2/fireworks-ai:fast']) {
+    assert.ok(MODEL_RE.test(ok), ok);
+  }
+  for (const bad of ['AUTO:eu', 'auto:L5', 'auto:Fast', 'zai-org/GLM:eu', ':L3', 'auto:L3 ', 'auto:L3;ls', `${'a'.repeat(126)}:L3`]) {
+    assert.ok(!MODEL_RE.test(bad), bad);
+  }
+  assert.deepEqual(['auto', 'auto:L3', '@acme/coding:eu', 'zai-org/glm-5-2:eu', 'autobot'].map(isRouted), [true, true, true, false, false]);
+});
+
+test('Codex: a rule after the model name reaches the app as written', async () => {
+  const t = deps(standardRoutes());
+  await launch({ app: 'codex', model: 'auto:L3', appArgs: [] }, t.d);
+  assert.ok(t.spawned[0].args.includes('auto:L3'));
 });
 
 test('Codex: the provider is set with -c for this run only, and the key is only in STAV_API_KEY', async () => {
@@ -374,17 +390,17 @@ test('a personal key that comes back with no scopes is said to have full access'
   assert.ok(t.logs.some((l) => /full access/.test(l)));
 });
 
-test('the plan says where the key is kept', async () => {
+test('the verbose plan says where the key is kept', async () => {
   const t = deps(standardRoutes());
-  await launch(LAUNCH, t.d);
+  await launch({ ...LAUNCH, verbose: true }, t.d);
   assert.ok(t.logs.some((l) => /file only you can read/.test(l)), 'MemoryStore is not a keychain');
 });
 
-test('a personal key is said, before the question, to maybe have full access', async () => {
+test('with --verbose a personal key is said, before the question, to maybe have full access', async () => {
   const t = deps(standardRoutes({
     'GET portal.test/api/auth/me': () => ({ body: { email: 'm@acme.test', team_role: 'MEMBER' } }),
   }), { prompter: prompter(['n']) });
-  await launch(LAUNCH, t.d);
+  await launch({ ...LAUNCH, verbose: true }, t.d);
   assert.ok(t.logs.some((l) => /full access to your workspace/.test(l)));
   assert.ok(!t.calls.some((c) => c.method === 'POST'), 'said before anything is made');
 });
@@ -451,16 +467,16 @@ test('Claude Code: a non-Anthropic slug with claude- in it still gets its window
   assert.equal((t.spawned[0].options.env as Record<string, string>).CLAUDE_CODE_MAX_CONTEXT_TOKENS, '131072');
 });
 
-for (const model of ['auto', '@acme/coding']) {
-  test(`Claude Code: no window is read for ${model}, a Router picks the model`, async () => {
+for (const model of ['auto', 'auto:eea', '@acme/coding']) {
+  test(`Claude Code: ${model} gets the fixed Router window, and none is read`, async () => {
     const t = deps(standardRoutes());
     await launch({ ...LAUNCH, model }, t.d);
     assert.ok(!t.calls.some((c) => c.path.startsWith('gw.test/v1/models/')));
-    assert.ok(!t.logs.some((l) => /CLAUDE_CODE_MAX_CONTEXT_TOKENS/.test(l)), 'the plan promises no window');
+    assert.equal((t.spawned[0].options.env as Record<string, string>).CLAUDE_CODE_MAX_CONTEXT_TOKENS, String(CLAUDE_ROUTED_CONTEXT));
     const u = deps(standardRoutes());
     u.d.env = { ...u.d.env, CLAUDE_CODE_MAX_CONTEXT_TOKENS: '2000000' };
     await launch({ ...LAUNCH, model }, u.d);
-    assert.equal((u.spawned[0].options.env as Record<string, string>).CLAUDE_CODE_MAX_CONTEXT_TOKENS, undefined, 'a shell window never reaches a Stav launch');
+    assert.equal((u.spawned[0].options.env as Record<string, string>).CLAUDE_CODE_MAX_CONTEXT_TOKENS, String(CLAUDE_ROUTED_CONTEXT), 'a shell window never reaches a Stav launch');
   });
 }
 
@@ -602,7 +618,7 @@ test("Kilo Code: with no model it runs on auto, never on Kilo's own default", as
   await launch({ app: 'kilo-code', appArgs: [] }, t.d);
   const cfg = JSON.parse((t.spawned[0].options.env as Record<string, string>).KILO_CONFIG_CONTENT) as KiloConfig;
   assert.equal(cfg.model, `${KILO_PROVIDER}/auto`);
-  assert.deepEqual(cfg.provider[KILO_PROVIDER].models.auto.limit, { context: KILO_DEFAULT_CONTEXT, output: KILO_MAX_OUTPUT });
+  assert.deepEqual(cfg.provider[KILO_PROVIDER].models.auto.limit, { context: KILO_DEFAULT_CONTEXT, output: 32000 });
   assert.ok(!t.calls.some((c) => c.path.startsWith('gw.test/v1/models/')));
 });
 
@@ -692,7 +708,7 @@ test('GitHub Copilot: the provider in COPILOT_PROVIDER_*, offline, the key only 
   assert.ok(!t.logs.join('\n').includes('SECRET'), 'the key is never printed');
 });
 
-for (const model of [null, 'auto', '@acme/coding']) {
+for (const model of [null, 'auto', '@acme/coding', 'auto:L3', '@acme/coding:eu']) {
   test(`GitHub Copilot: ${model ?? 'no model'} goes to Stav as the wire model, never as the CLI's own "auto"`, async () => {
     const t = deps(standardRoutes(COPILOT_APP({})));
     t.d.env = { ...t.d.env, ...HOSTILE_COPILOT_ENV };
@@ -862,6 +878,7 @@ const MODEL_LIST = {
         object: 'list',
         data: [
           { id: 'auto', stav_surfaces: ['chat', 'messages', 'responses'] },
+          { id: 'auto:L3', stav_surfaces: ['chat', 'messages', 'responses'] },
           { id: 'zai-org/glm-5-2', stav_surfaces: ['chat', 'messages', 'responses'], context_length: 96000 },
           { id: 'mistralai/mistral-small-4', stav_surfaces: ['chat', 'messages'], context_length: 131072 },
           { id: 'qwen/qwen3-embedding-8b', stav_surfaces: ['embeddings'], context_length: 32768 },
@@ -881,14 +898,14 @@ test('Kilo Code: /models offers every chat model, Router and auto the key may us
   const cfg = JSON.parse((t.spawned[0].options.env as Record<string, string>).KILO_CONFIG_CONTENT) as KiloConfig;
   assert.equal(cfg.model, `${KILO_PROVIDER}/zai-org/glm-5-2`);
   const models = cfg.provider[KILO_PROVIDER].models;
-  assert.deepEqual(Object.keys(models), ['zai-org/glm-5-2', 'auto', '@acme/support', 'mistralai/mistral-small-4', 'meta/llama-5']);
+  assert.deepEqual(Object.keys(models), ['zai-org/glm-5-2', 'auto', 'auto:L3', '@acme/support', 'mistralai/mistral-small-4', 'meta/llama-5']);
   assert.equal(models['zai-org/glm-5-2'].limit.context, 1048576, 'the launch model keeps its largest window');
   assert.equal(models['mistralai/mistral-small-4'].limit.context, 131072, 'another model takes the window the list states');
   assert.equal(models['meta/llama-5'].limit.context, KILO_DEFAULT_CONTEXT);
   assert.equal(models['@acme/support'].limit.context, KILO_DEFAULT_CONTEXT);
   assert.deepEqual(models.auto.provider, { npm: '@ai-sdk/openai-compatible', api: 'https://gw.test/v1' });
   assert.ok(t.logs.some((l) => /every chat model and Router your key may use, read from Stav, to pick from with \/models/.test(l)), 'the preview says the list is read');
-  assert.ok(t.logs.some((l) => /Stav listed 5 models and Routers for this key/.test(l)));
+  assert.ok(t.logs.some((l) => /Stav listed 6 models and Routers for this key/.test(l)));
 });
 
 test('Kilo Code: when the list cannot be read, the launch model alone is offered and the person is told', async () => {
@@ -906,6 +923,7 @@ test('pi: STAV_PI_MODELS lists every chat model, Router and auto, the launch mod
   assert.equal(env.STAV_PI_MODEL, 'auto');
   assert.deepEqual(JSON.parse(env.STAV_PI_MODELS), [
     { id: 'auto', contextWindow: PI_DEFAULT_CONTEXT },
+    { id: 'auto:L3', contextWindow: PI_DEFAULT_CONTEXT },
     { id: '@acme/support', contextWindow: PI_DEFAULT_CONTEXT },
     { id: 'zai-org/glm-5-2', contextWindow: 96000 },
     { id: 'mistralai/mistral-small-4', contextWindow: 131072 },
@@ -1011,6 +1029,14 @@ test('hermes-agent: the plan names the home, the file and the warning', async ()
   assert.match(text, /with -z every command runs without asking/);
 });
 
+test("hermes-agent: a named model with a rule says its context window may be another model's", () => {
+  const plan = (model: string | null) => ADAPTERS.find((a) => a.name === 'hermes-agent')!.plan({ gatewayUrl: 'https://gw.test', key: 'k', model });
+  assert.match(plan('zai-org/glm-5-2:eu').warning ?? '', /another model's context window for zai-org\/glm-5-2:eu/);
+  for (const model of [null, 'auto:eu', '@acme/coding:L3', 'zai-org/glm-5-2']) {
+    assert.doesNotMatch(plan(model).warning ?? '', /context window/, String(model));
+  }
+});
+
 test('hermes-agent: the shipped overlay takes every value from the environment and holds no key', async () => {
   const text = await fs.readFile(path.join(HERMES_MANAGED_DIR, 'config.yaml'), 'utf8');
   const lines = text.split('\n').filter((l) => l.trim() && !l.trim().startsWith('#'));
@@ -1050,25 +1076,46 @@ test('hermes-agent: one home per key, named by a hash and never by the key', () 
   assert.ok(!a.includes('AAAA'));
 });
 
-test('without --verbose the plan is short: the model and the warning, not every setting', async () => {
-  const t = deps(standardRoutes(HERMES_APP({ default_model: 'mistral-ai/mistral-large-4' })));
+test('without --verbose the plan is short: workspace, key and model, the app\'s warning, and where the details are', async () => {
+  const t = deps(standardRoutes(HERMES_APP({ default_model: 'mistral-ai/mistral-large-4' })), { prompter: prompter(['n']) });
   await launch({ app: 'hermes', appArgs: [] }, t.d);
-  const text = t.logs.join('\n');
-  assert.match(text, /Make a personal API key "Hermes Agent \(.+\)" with access to inference:chat, inference:models only/);
-  assert.match(text, /full access to your workspace/, 'the key warning stays');
-  assert.match(text, /Start Hermes Agent \(.+\) with:\n {2}model mistral-ai\/mistral-large-4\n/);
-  assert.match(text, /runs the commands the model writes/, 'the person is warned before they agree');
-  assert.match(text, /Add --verbose to see every setting\./);
-  assert.ok(!/Hermes home of its own|STAV_HERMES_API_KEY=|update check|stav launch hermes-agent --/.test(text), 'no detail lines');
+  assert.deepEqual(t.logs.slice(0, 4), [
+    'Workspace: Acme',
+    'Make an API key for Hermes Agent (inference:chat, inference:models; a workspace key if personal keys are off) and start it with model mistral-ai/mistral-large-4.',
+    'Hermes Agent can run commands without asking.',
+    'Add --verbose to see the details.',
+  ]);
 });
 
-test('every adapter keeps its model line and its warning in the short plan', () => {
+test('without --verbose a saved key and the person\'s own arguments are said in one line each', async () => {
+  const t = deps(standardRoutes(HERMES_APP({ default_model: 'mistral-ai/mistral-large-4' })), {
+    prompter: prompter(['n']),
+    env: { STAV_API_KEY: 'sk_stav_live_SECRET' },
+  });
+  await launch({ app: 'hermes', appArgs: ['-z', 'hi'] }, t.d);
+  const text = t.logs.join('\n');
+  assert.match(text, /Start Hermes Agent with model mistral-ai\/mistral-large-4, using the key in STAV_API_KEY\./);
+  assert.match(text, /Your arguments: -z hi/);
+  assert.ok(!text.includes('SECRET'), 'the key is never printed');
+});
+
+test('without --verbose a MEMBER is not told of a workspace key', async () => {
+  const t = deps(standardRoutes({
+    ...HERMES_APP({ default_model: 'mistral-ai/mistral-large-4' }),
+    'GET portal.test/api/auth/me': () => ({ body: { email: 'm@acme.test', team_role: 'MEMBER' } }),
+  }), { prompter: prompter(['n']) });
+  await launch({ app: 'hermes', appArgs: [] }, t.d);
+  assert.ok(t.logs.includes('Make an API key for Hermes Agent (inference:chat, inference:models) and start it with model mistral-ai/mistral-large-4.'));
+});
+
+test('every adapter names its model in one phrase that is also in its full plan', () => {
   for (const a of ADAPTERS) {
     const plan = a.plan({ gatewayUrl: 'https://gw.test', key: 'sk_stav_live_K', model: 'zai-org/glm-5-2' });
-    assert.ok(plan.brief.length > 0, a.name);
-    for (const l of plan.brief) assert.ok(plan.describe.includes(l), `${a.name}: every short line is also in the full plan`);
-    for (const l of plan.describe.filter((x) => x.startsWith('note:'))) assert.ok(plan.brief.includes(l), `${a.name}: every warning is in the short plan`);
-    assert.ok(plan.brief.some((l) => l.includes('zai-org/glm-5-2')), `${a.name}: the model is named`);
-    assert.ok(!plan.brief.join(' ').includes('sk_stav_live_K'), a.name);
+    assert.ok(plan.describe.includes(plan.summary), a.name);
+    assert.ok(plan.summary.includes('zai-org/glm-5-2'), a.name);
+    assert.ok(!plan.summary.includes('sk_stav_live_K'), a.name);
+    // An app the full plan warns about is warned about in the short one too.
+    const warned = plan.describe.some((l) => l.startsWith('note:'));
+    assert.equal(Boolean(plan.warning), warned, `${a.name}: a short warning exactly when the full plan has a note`);
   }
 });

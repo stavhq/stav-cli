@@ -42,7 +42,8 @@ export default function stavProvider(pi) {
       input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: m.contextWindow,
-      maxTokens: Number(env.STAV_PI_MAX_TOKENS),
+      // At most a quarter of the window, so the prompt fits (outputCap in index.ts).
+      maxTokens: Math.min(Number(env.STAV_PI_MAX_TOKENS), Math.floor(m.contextWindow / 4)),
     })),
   });
 }

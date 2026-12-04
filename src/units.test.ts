@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { ADAPTERS, ADAPTER_LIST, adapterForApp, resolveApp } from './adapters/index.js';
 import { challengeOf, newVerifier } from './auth/pkce.js';
 import { loadConfig } from './config.js';
-import { readError } from './errors.js';
+import { readError, StavError } from './errors.js';
+import { request } from './http.js';
 import { terminalText } from './terminal-text.js';
 import { appKeyName, FileStore, forgetAppKeys, MemoryStore, saveAppKey } from './store/index.js';
 import { which } from './launch.js';
@@ -23,6 +24,14 @@ test('the three Stav error shapes and the gateway shape are read', () => {
   assert.equal(readError(403, { detail: { error: { code: 'approval_required', message: 'y' } } }).code, 'approval_required');
   assert.equal(readError(401, { error: { code: 'invalid_api_key', message: 'z' } }).code, 'invalid_api_key');
   assert.equal(readError(500, 'oops').code, 'http_500');
+});
+
+test('an answer that breaks off is a network error, like one that never came', async () => {
+  const cut = new ReadableStream({ pull: (c) => c.error(new TypeError('terminated')) });
+  await assert.rejects(
+    request(async () => new Response(cut, { status: 200 }), 'https://portal.test/x'),
+    (e: unknown) => e instanceof StavError && e.code === 'network',
+  );
 });
 
 test('PKCE: S256 of the verifier, base64url', () => {

@@ -27,7 +27,7 @@ export interface LaunchOptions {
   model?: string;
   workspace?: string;
   yes?: boolean;
-  /** Show every setting before asking, not only the model and the warnings. */
+  /** Show every setting and warning before asking, not only the key and the model. */
   verbose?: boolean;
   appArgs: string[];
 }
@@ -120,7 +120,7 @@ async function checkLaunch(opts: LaunchOptions, d: Deps): Promise<Omit<Plan, 'pr
 
   const model = opts.model ?? app!.launch_recipe!.default_model ?? null;
   if (model !== null && !MODEL_RE.test(model)) {
-    throw new StavError(`"${model}" is not a model id. Use one like zai-org/glm-5-2.`, 'bad_model');
+    throw new StavError(`"${model}" is not a model id. Use one like zai-org/glm-5-2 or auto:eu.`, 'bad_model');
   }
 
   const programPath = d.which(adapter.program);
@@ -299,12 +299,27 @@ export function describePlan(
 ): string[] {
   const lines: string[] = [];
   if (plan.workspace) lines.push(`Workspace: ${plan.workspace.name}`);
+  if (!verbose) {
+    const name = plan.adapter.displayName;
+    if ('create' in plan.key) {
+      // The key's access, and the workspace key an owner or admin may get
+      // instead, are said before the question; the rest is --verbose.
+      const fallback = plan.key.orWorkspaceKey ? '; a workspace key if personal keys are off' : '';
+      lines.push(`Make an API key for ${name} (${plan.adapter.scopes.join(', ')}${fallback}) and start it with ${launch.summary}.`);
+    }
+    else lines.push(`Start ${name} with ${launch.summary}, using ${plan.key.source === 'env' ? 'the key in STAV_API_KEY' : 'your saved key'}.`);
+    if (launch.warning) lines.push(launch.warning);
+    if (appArgs.length) lines.push(`Your arguments: ${appArgs.join(' ')}`);
+    lines.push('Add --verbose to see the details.');
+    return lines;
+  }
   const keep = storeKind === 'keychain'
     ? 'keep it in your keychain (never in this folder)'
     : 'keep it in a file only you can read (no keychain here; never in this folder)';
   if ('create' in plan.key) {
     // A Stav that does not yet limit personal keys makes this key with
-    // full access, so this is said before the question, not after.
+    // full access. The short plan leaves that out; settleKey says so once
+    // the key is made.
     lines.push(
       `Make a personal API key "${plan.key.name}" with access to ${plan.adapter.scopes.join(', ')} only, and ${keep} for next time. If Stav cannot limit personal keys yet, the key has full access to your workspace.`,
     );
@@ -315,9 +330,8 @@ export function describePlan(
     lines.push(plan.key.source === 'env' ? 'Use the key in STAV_API_KEY.' : `Use your saved ${plan.adapter.displayName} key.`);
   }
   lines.push(`Start ${plan.adapter.displayName} (${plan.programPath}) with:`);
-  for (const l of verbose ? launch.describe : launch.brief) lines.push(`  ${l}`);
+  for (const l of launch.describe) lines.push(`  ${l}`);
   if (appArgs.length) lines.push(`  your arguments: ${appArgs.join(' ')}`);
-  if (!verbose) lines.push('Add --verbose to see every setting.');
   return lines;
 }
 

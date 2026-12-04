@@ -36,12 +36,19 @@ It launches **Claude Code** (`claude`), **Codex** (`codex`),
 npm: the CLI says where its installer is). With `--yes`, or with no terminal, it installs
 nothing and prints the command instead.
 
+`--model` takes a model, `auto` (your workspace's default Router) or a Router
+(`@workspace/router`). Add one rule to the name to say where it may run:
+`--model auto:eu`, `--model auto:eea`, or the lowest sovereignty level that
+may serve, `--model auto:L3`. If nothing inside the rule can serve, the
+request is refused and nothing is sent.
+
 ## What `stav launch` does
 
 1. Checks the app can be launched, and that your workspace has credits.
-2. Shows what it will do, and asks once: the workspace, the key, the model
-   and any warning about the app. `--verbose` shows every setting it gives
-   the app.
+2. Shows a short plan (the key and its access, the model, and a warning if
+   the app runs commands), and asks once.
+   `--verbose` shows the details: the key's access, every setting it gives
+   the app and any warning about the app.
 3. Makes an API key for the app, or uses the one it saved last time:
    - a personal key, under your workspace's key policy; if that policy
      refuses it and you are an owner or admin, a workspace key instead;
@@ -53,7 +60,8 @@ nothing and prints the command instead.
    **No file is written.** Your `~/.claude` and `~/.codex/config.toml` are not
    changed. For a model Claude Code does not know, the CLI also tells it the
    model's context window (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`, the largest
-   window Stav serves that model at for your workspace).
+   window Stav serves that model at for your workspace; 200,000 for `auto` or
+   a Router).
 
    DeepSeek Harness reads its model providers from a file, so the CLI starts
    its one-shot command `dsh --profile headless` with `--patch` and a file
@@ -131,7 +139,7 @@ macOS and Linux. Windows is not supported yet: use WSL.
 ## Privacy
 
 The CLI sends no telemetry. It talks only to `stav.ai`, `api.stav.ai` and
-`auth.stav.ai`.
+`auth.stav.ai`, and with `stav agent` to `relay.stav.ai`.
 
 ## Source and releases
 

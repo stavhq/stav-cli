@@ -32,7 +32,7 @@ export function configDir(env: NodeJS.ProcessEnv = process.env, platform = proce
 /** A JSON file of name → value, mode 0600, in a 0700 directory. */
 export class FileStore implements Store {
   readonly kind = 'file' as const;
-  constructor(private readonly file: string) {}
+  constructor(readonly file: string) {}
 
   async readAll(): Promise<Record<string, string>> {
     try {
@@ -41,6 +41,16 @@ export class FileStore implements Store {
       return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
     } catch {
       return {};
+    }
+  }
+
+  /** The file is there but cannot be read: every name in it would look missing. */
+  async damaged(): Promise<boolean> {
+    try {
+      const parsed: unknown = JSON.parse(await fs.readFile(this.file, 'utf8'));
+      return !parsed || typeof parsed !== 'object';
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code !== 'ENOENT';
     }
   }
 

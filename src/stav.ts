@@ -1,6 +1,6 @@
 /** The Stav calls the CLI makes, typed. */
 
-import { MODEL_RE, type ChatModel } from './adapters/index.js';
+import { isRouted, MODEL_RE, type ChatModel } from './adapters/index.js';
 import type { Config } from './config.js';
 import { StavError } from './errors.js';
 import { request, type Fetch } from './http.js';
@@ -116,11 +116,11 @@ export class Stav {
       if (typeof m.id !== 'string' || !MODEL_RE.test(m.id) || seen.has(m.id)) continue;
       if (!Array.isArray(m.stav_surfaces) || !m.stav_surfaces.includes('chat')) continue;
       seen.add(m.id);
-      const router = m.id === 'auto' || m.id.startsWith('@');
+      const router = isRouted(m.id);
       const n = m.context_length;
       out.push({ id: m.id, contextWindow: !router && typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : null });
     }
-    const rank = (id: string) => (id === 'auto' ? 0 : id.startsWith('@') ? 1 : 2);
+    const rank = (id: string) => (!isRouted(id) ? 2 : id.startsWith('@') ? 1 : 0);
     // Array.prototype.sort is stable: the gateway's order holds inside each group.
     return out.sort((a, b) => rank(a.id) - rank(b.id));
   }
