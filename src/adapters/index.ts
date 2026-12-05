@@ -47,6 +47,10 @@ export interface LaunchContext {
    * failed, and only ``model`` is offered.
    */
   models?: readonly ChatModel[] | null;
+  /** The arguments after ``--``, as the app will get them. */
+  appArgs?: readonly string[];
+  /** Whether a person is at the terminal (stdin is not a pipe). */
+  interactive?: boolean;
 }
 
 /** A model the app may offer in its picker. */
@@ -288,6 +292,18 @@ function namedModel(model: string | null): model is string {
   return model !== null && !isRouted(model);
 }
 
+/** The options of dsh's browser chat a person may give after ``--``; the one-shot command has none of them. */
+const DSH_WEB_OPTION = /^--(no-open|port|host|public-url|trusted-host|tls-cert|tls-key)(=|$)/;
+
+/**
+ * Whether to open the browser chat: a person at the terminal gave no task,
+ * or the first argument is an option only the browser chat has. With stdin
+ * a pipe and no arguments the one-shot command runs: it reads its task there.
+ */
+function dshOpensChat(appArgs: readonly string[], interactive: boolean): boolean {
+  return appArgs.length ? DSH_WEB_OPTION.test(appArgs[0]) : interactive;
+}
+
 const deepseekHarness: Adapter = {
   name: 'deepseek-harness',
   apps: ['deepseek-harness'],
@@ -295,14 +311,15 @@ const deepseekHarness: Adapter = {
   program: 'dsh',
   scopes: ['inference:chat'],
   wantsContextWindow: namedModel,
-  plan({ gatewayUrl, key, model, contextWindow }) {
+  plan({ gatewayUrl, key, model, contextWindow, appArgs = [], interactive = false }) {
     // dsh reads model providers only from patch files. --patch adds the
     // shipped overlay for this run; its values come from the STAV_DSH_*
     // variables, a set no other tool uses, so a key dsh has stored or a
-    // ~/.dsh/.env cannot stand in for the Stav one. Only the one-shot
-    // headless profile was tested, so that is the one started. With no model,
-    // "auto" (the workspace's default Router): dsh's own default is
-    // DeepSeek's cloud, which must never get the run.
+    // ~/.dsh/.env cannot stand in for the Stav one. With a task it is the
+    // one-shot headless profile; with none, the browser chat (the web
+    // profile). dsh ships no terminal chat. With no model, "auto" (the
+    // workspace's default Router): dsh's own default is DeepSeek's cloud,
+    // which must never get the run.
     const base = `${gatewayUrl}/v1`;
     const id = model ?? 'auto';
     const window = contextWindow && namedModel(model) ? contextWindow : DSH_DEFAULT_CONTEXT_WINDOW;
@@ -315,10 +332,13 @@ const deepseekHarness: Adapter = {
         : `dsh's own context window guess (${DSH_DEFAULT_CONTEXT_WINDOW} tokens)`;
     const modelLine = model ? `model ${model}` : 'model auto (your workspace\'s default Router)';
     const noteLine = "note: dsh runs the commands the model writes without asking; DeepSeek's own SAFETY.md says to run it in a container or VM";
-    const taskLine = 'give the task after --, for example: stav launch deepseek-harness -- "run the tests"';
+    const chat = dshOpensChat(appArgs, interactive);
+    // Port 0: any free one. dsh's fixed default port fails when another
+    // dsh page is open. The person's own --port comes later and wins.
+    const profile = chat ? ['--profile', 'web'] : ['--profile', 'headless'];
     return {
       program: 'dsh',
-      args: ['--profile', 'headless', '--patch', DSH_PATCH_FILE],
+      args: [...profile, '--patch', DSH_PATCH_FILE, ...(chat ? ['--port', '0'] : [])],
       env: {
         STAV_DSH_API_KEY: key,
         STAV_DSH_BASE_URL: base,
@@ -330,17 +350,26 @@ const deepseekHarness: Adapter = {
       },
       unset: [],
       describe: [
-        `the one-shot command dsh --profile headless, with a "stav-cli" model provider at ${base} for this run only (your ~/.dsh is not changed)`,
+        `${chat ? 'the browser chat dsh --profile web' : 'the one-shot command dsh --profile headless'}, with Stav as its only model provider, at ${base}, for this run only (your own providers in ~/.dsh are not changed)`,
         'STAV_DSH_API_KEY=<the key, in the environment only>',
         modelLine,
         describeWindow,
         `at most ${DSH_MAX_TOKENS} output tokens per call`,
         'DSH_TELEMETRY_MODE=DISABLED (no feedback uploads to DeepSeek)',
+        'with a DEEPSEEK_API_KEY in your environment, its web search asks DeepSeek, not Stav',
         noteLine,
-        taskLine,
+        ...(chat
+          ? [
+              'only this computer can open the page (unless you give --host), and it stops when you press Ctrl-C here (dsh can take up to a minute)',
+              'choose the project folder in the page: it does not start in this folder',
+              'for one task and no page, give it after --, for example: stav launch dsh -- "run the tests"',
+            ]
+          : ['give the task after --, for example: stav launch dsh -- "run the tests"; with no task, the chat opens in your browser']),
       ],
-      summary: modelLine,
-      warning: 'DeepSeek Harness runs commands without asking.',
+      summary: chat ? `${modelLine}, as a chat in your browser` : modelLine,
+      warning: chat
+        ? 'DeepSeek Harness runs commands without asking. Choose its folder in the page. Press Ctrl-C here to stop it; dsh can take up to a minute.'
+        : 'DeepSeek Harness runs commands without asking.',
     };
   },
 };

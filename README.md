@@ -7,7 +7,7 @@ needs, and starts the app pointed at Stav.
 ```sh
 npx @stav-ai/cli launch claude
 npx @stav-ai/cli launch codex --model zai-org/glm-5-2
-npx @stav-ai/cli launch dsh -- "run the tests"
+npx @stav-ai/cli launch dsh
 npx @stav-ai/cli launch kilo
 npx @stav-ai/cli launch copilot
 npx @stav-ai/cli launch pi
@@ -63,14 +63,23 @@ request is refused and nothing is sent.
    window Stav serves that model at for your workspace; 200,000 for `auto` or
    a Router).
 
+   DeepSeek Harness opens as a chat in your browser (`dsh --profile web`, on
+   your own computer only). Choose the project folder in the page: it does
+   not start in the folder you are in. Press Ctrl-C in the terminal to stop
+   it; DeepSeek Harness can take up to a minute to close. For one task and no
+   page, give the task after `--`: `stav launch dsh -- "run the tests"`
+   (`dsh --profile headless`). The page's own options also go after `--`, for
+   example `-- --no-open --port 3090`.
+
    DeepSeek Harness reads its model providers from a file, so the CLI starts
-   its one-shot command `dsh --profile headless` with `--patch` and a file
-   that ships with the CLI. That file holds no key and no address: every
-   value comes from the environment. Your `~/.dsh` is not changed. Give the
-   task after `--`. The CLI also turns off DeepSeek Harness feedback uploads
-   (`DSH_TELEMETRY_MODE=DISABLED`). DeepSeek Harness runs the commands the
-   model writes without asking. Its own `SAFETY.md` says to run it in a
-   container or a VM.
+   it with `--patch` and a file that ships with the CLI. That file holds no
+   key and no address: every value comes from the environment. For this run
+   Stav is the only model provider, and your own providers in `~/.dsh` are not
+   changed. Your chats are kept in `~/.dsh`, as always. The CLI also turns off
+   DeepSeek Harness feedback uploads (`DSH_TELEMETRY_MODE=DISABLED`). If you
+   have a `DEEPSEEK_API_KEY` in your environment, its web search asks
+   DeepSeek, not Stav. DeepSeek Harness runs the commands the model writes
+   without asking. Its own `SAFETY.md` says to run it in a container or a VM.
 
    Kilo Code takes the whole Stav provider from the environment
    (`KILO_CONFIG_CONTENT`, which it reads after its own config files). The

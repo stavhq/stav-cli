@@ -6,7 +6,10 @@
 # A --patch overlay is applied after the profile's own cordis.patch.yml and
 # $DSH_HOME/cordis.patch.yml, and replaces each entry's config: for this run
 # Stav is the only model provider and the default model. ~/.dsh is not
-# changed. Checked with dsh 0.2.2-rc.5 (`--dump-config`, and a run).
+# changed. DeepSeek's own two providers are switched off: with a
+# DEEPSEEK_API_KEY or a DeepSeek sign-in they would be in the model list
+# beside Stav. Checked with dsh 0.2.2-rc.5 (`--dump-config`, a one-shot run
+# and the browser chat).
 - id: llm-pi-ai
   config:
     providers:
@@ -23,3 +26,7 @@
   config:
     provider: stav-cli
     model: !!js process.env.STAV_DSH_MODEL
+- id: llm-deepseek
+  disabled: true
+- id: llm-deepseek-account
+  disabled: true

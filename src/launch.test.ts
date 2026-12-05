@@ -521,6 +521,9 @@ test('DeepSeek Harness: the overlay is shipped, reads every value from the envir
   }
   assert.match(text, /apiKeyEnv: STAV_DSH_API_KEY/);
   assert.match(text, /provider: stav-cli/, 'Stav is the default provider');
+  for (const id of ['llm-deepseek', 'llm-deepseek-account']) {
+    assert.match(text, new RegExp(`- id: ${id}\\n  disabled: true\\n`), `${id} is off: DeepSeek's own cloud is not in the model list`);
+  }
   assert.doesNotMatch(text, /sk_stav|https?:\/\//, 'no key and no host is written in it');
 });
 
@@ -557,12 +560,47 @@ test('DeepSeek Harness: when Stav knows no window, dsh keeps its own guess and t
 
 test('DeepSeek Harness: the plan says it is the one-shot command and how to give the task', async () => {
   const t = deps(standardRoutes(DSH_APP({ default_model: 'zai-org/glm-5-2' })));
-  await launch({ app: 'deepseek-harness', appArgs: [], verbose: true }, t.d);
+  await launch({ app: 'deepseek-harness', appArgs: ['run the tests'], verbose: true }, t.d);
   assert.ok(t.logs.some((l) => /dsh --profile headless/.test(l)));
   assert.ok(t.logs.some((l) => /the model's largest context window in your workspace, read from Stav/.test(l)), 'the preview names the window before it is read');
-  assert.ok(t.logs.some((l) => /stav launch deepseek-harness -- "run the tests"/.test(l)));
+  assert.ok(t.logs.some((l) => /stav launch dsh -- "run the tests"/.test(l)));
   assert.ok(t.logs.some((l) => /DSH_TELEMETRY_MODE=DISABLED/.test(l)));
   assert.ok(t.logs.some((l) => /runs the commands the model writes without asking/.test(l)), 'the person is warned before they agree');
+});
+
+test('DeepSeek Harness: with no task at a terminal it opens the browser chat on a free port', async () => {
+  const t = deps(standardRoutes(DSH_APP({ default_model: 'zai-org/glm-5-2' })));
+  await launch({ app: 'dsh', appArgs: [] }, t.d);
+  const run = t.spawned[0];
+  assert.deepEqual(run.args, ['--profile', 'web', '--patch', DSH_PATCH_FILE, '--port', '0']);
+  const env = run.options.env as Record<string, string>;
+  assert.equal(env.STAV_DSH_API_KEY, 'sk_stav_user_live_SECRET');
+  assert.equal(env.DSH_TELEMETRY_MODE, 'DISABLED');
+  const said = t.logs.join('\n');
+  assert.match(said, /as a chat in your browser/, 'the short plan says what opens');
+  assert.match(said, /Choose its folder in the page/);
+  assert.match(said, /runs commands without asking/);
+  assert.ok(!said.includes('SECRET'));
+});
+
+test('DeepSeek Harness: the page\'s own options open the chat too, and the person\'s port comes last', async () => {
+  for (const appArgs of [['--no-open', '--port', '3090'], ['--port=3090']]) {
+    const t = deps(standardRoutes(DSH_APP({})));
+    await launch({ app: 'dsh', appArgs }, t.d);
+    assert.deepEqual(t.spawned[0].args, ['--profile', 'web', '--patch', DSH_PATCH_FILE, '--port', '0', ...appArgs]);
+  }
+});
+
+test('DeepSeek Harness: the one-shot command keeps its own options', async () => {
+  const t = deps(standardRoutes(DSH_APP({})));
+  await launch({ app: 'dsh', appArgs: ['--json', 'run the tests'] }, t.d);
+  assert.deepEqual(t.spawned[0].args, ['--profile', 'headless', '--patch', DSH_PATCH_FILE, '--json', 'run the tests']);
+});
+
+test('DeepSeek Harness: with stdin a pipe and no arguments the one-shot command reads the task there', async () => {
+  const t = deps(standardRoutes(DSH_APP({})), { prompter: prompter([], false) });
+  await launch({ app: 'dsh', appArgs: [], yes: true }, t.d);
+  assert.deepEqual(t.spawned[0].args, ['--profile', 'headless', '--patch', DSH_PATCH_FILE]);
 });
 
 test('DeepSeek Harness: not installed says how to install it', async () => {

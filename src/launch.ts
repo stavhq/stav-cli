@@ -340,7 +340,8 @@ export function describePlan(
 
 export async function launch(opts: LaunchOptions, d: Deps): Promise<number> {
   const plan = await planLaunch(opts, d);
-  const preview = plan.adapter.plan({ gatewayUrl: d.cfg.gatewayUrl, key: '<key>', model: plan.model });
+  const started = { gatewayUrl: d.cfg.gatewayUrl, model: plan.model, appArgs: opts.appArgs, interactive: d.prompter.interactive };
+  const preview = plan.adapter.plan({ ...started, key: '<key>' });
   for (const line of describePlan(plan, preview, opts.appArgs, d.store.kind, opts.verbose)) d.log(line);
   const changes = 'create' in plan.key;
   if (!opts.yes) {
@@ -355,7 +356,7 @@ export async function launch(opts: LaunchOptions, d: Deps): Promise<number> {
   const secret = await settleKey(plan, d);
   // Both reads at once: each gives up after its own timeout.
   const [contextWindow, models] = await Promise.all([readContextWindow(plan, secret, d), readModelList(plan, secret, d)]);
-  const run = plan.adapter.plan({ gatewayUrl: d.cfg.gatewayUrl, key: secret, model: plan.model, contextWindow, models });
+  const run = plan.adapter.plan({ ...started, key: secret, contextWindow, models });
   const env: NodeJS.ProcessEnv = { ...d.env };
   for (const k of run.unset) delete env[k];
   Object.assign(env, run.env);

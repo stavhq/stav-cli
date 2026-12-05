@@ -51,7 +51,8 @@ Environment:
 Examples:
   stav launch claude
   stav launch codex --model zai-org/glm-5-2
-  stav launch dsh -- "run the tests"
+  stav launch dsh                        (a chat in your browser)
+  stav launch dsh -- "run the tests"     (one task, in the terminal)
   stav launch kilo
   stav launch copilot -- -p "fix the failing test"
   stav launch pi
