@@ -12,6 +12,7 @@ npx @stav-ai/cli launch kilo
 npx @stav-ai/cli launch copilot
 npx @stav-ai/cli launch pi
 npx @stav-ai/cli launch hermes
+npx @stav-ai/cli launch kimi
 ```
 
 Always use the scoped name `@stav-ai/cli`. The unscoped `stav` package on npm
@@ -30,10 +31,11 @@ is not ours.
 
 It launches **Claude Code** (`claude`), **Codex** (`codex`),
 **DeepSeek Harness** (`dsh`), **Kilo Code** (`kilo`), the
-**GitHub Copilot CLI** (`copilot`), **pi** (`pi`) and **Hermes Agent**
-(`hermes`). If the app is not installed, it offers to install it with
-`npm install -g` and does so only if you say yes (Hermes Agent is not on
-npm: the CLI says where its installer is). With `--yes`, or with no terminal, it installs
+**GitHub Copilot CLI** (`copilot`), **pi** (`pi`), **Oh My Pi** (`omp`),
+**Hermes Agent** (`hermes`) and **Kimi Code** (`kimi`). If the app is not installed, it offers to
+install it with `npm install -g` and does so only if you say yes (Hermes
+Agent is not on npm, and Oh My Pi runs on Bun: for those the CLI says how to
+install them). With `--yes`, or with no terminal, it installs
 nothing and prints the command instead.
 
 `--model` takes a model, `auto` (your workspace's default Router) or a Router
@@ -116,6 +118,21 @@ request is refused and nothing is sent.
    the model writes without asking. For one task without the chat screen,
    give `-p "<task>"` after `--`.
 
+   Oh My Pi (`omp`) reads a provider's address only from its own
+   `models.yml`, so the CLI starts it with `--extension` and a provider file
+   that ships with the CLI, the same way as pi. The key is only in
+   `STAV_OMP_API_KEY`, and no provider settings are written to `~/.omp/agent`.
+   omp cannot find such a provider's model from its own `--model` when the
+   name has a colon (`auto:eea`), so the provider file sets the model when the
+   session starts: choose it with `stav launch omp --model <id>`, not after
+   `--`. The CLI adds `--offline`, so titles, subagents and other side work
+   stay on Stav and not on another provider you signed in to; omp still
+   refreshes its model catalogue at catalog.stencil.so and checks for updates
+   at build.stencil.so. The first time it uses a model, omp sends about seven
+   short calls to learn its thinking settings, and keeps the result for 30
+   days. omp runs the commands the model writes without asking.
+   For one task without the chat screen, give `-p "<task>"` after `--`.
+
    Hermes Agent runs every turn in a background process that keeps the key it
    started with, and reads a key saved in `~/.hermes/.env` before the
    environment. So the CLI starts Hermes with a home of its own in
@@ -132,6 +149,18 @@ request is refused and nothing is sent.
    judge dangerous run without asking, and they can read
    `STAV_HERMES_API_KEY` from their environment. For one task without the chat screen,
    give `-z "<task>"` after `--`; then every command runs without asking.
+
+   Kimi Code takes this run's model from its `KIMI_MODEL_*` variables, in
+   memory, on the Anthropic Messages format; `~/.kimi-code/config.toml` is not
+   changed. The CLI turns off its telemetry and update check
+   (`KIMI_DISABLE_TELEMETRY`, `KIMI_CODE_NO_AUTO_UPDATE`); if you are signed in
+   to a Kimi account, its web fetch tool still goes through Kimi. Choose the
+   model with `stav launch kimi --model <id>`, not with `-m` after `--`, which
+   would pick a model from your own config. Kimi Code runs the commands the
+   model writes and asks first, unless you pass `--yolo` or `--auto` or your
+   config sets another permission mode, and those commands can read
+   `KIMI_MODEL_API_KEY` from their environment. For one task without the chat
+   screen, give `-p "<task>"` after `--`; then every command runs without asking.
 
 The key is kept in your operating system's keychain, or in a file only you
 can read when there is no keychain. Never in your project folder.

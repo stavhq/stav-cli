@@ -712,6 +712,112 @@ const pi: Adapter = {
   },
 };
 
+/** The provider extension omp loads; built next to this module (npm run build copies it). */
+export const OMP_EXTENSION_FILE = fileURLToPath(new URL('./omp-stav-provider.js', import.meta.url));
+
+/** The provider id the oh-my-pi adapter registers; one only the CLI uses. */
+export const OMP_PROVIDER = 'stav-cli';
+
+/** The most output tokens omp asks for per call (as for pi; outputCap applies it per model). */
+export const OMP_MAX_TOKENS = 65_536;
+
+/** The context window given for auto, a Router, or a model Stav knows none for. */
+export const OMP_DEFAULT_CONTEXT = 128_000;
+
+const ohMyPi: Adapter = {
+  name: 'oh-my-pi',
+  apps: ['oh-my-pi'],
+  displayName: 'Oh My Pi',
+  program: 'omp',
+  // inference:models: on a model's first use omp reads /v1/models to learn
+  // what serves it (the key the app test proved had both scopes).
+  scopes: ['inference:chat', 'inference:models'],
+  wantsContextWindow: namedModel,
+  wantsModelList: true,
+  plan(ctx) {
+    const { gatewayUrl, key, model, contextWindow } = ctx;
+    // omp reads a custom provider's base URL only from models.yml, so the
+    // shipped extension registers a "stav-cli" provider from the STAV_OMP_*
+    // variables and picks the model when the session starts: omp cannot find
+    // an extension's model given with --model when the id has a colon
+    // (auto:eea). Checked with omp 19.4.5. On a model's first use omp reads
+    // /v1/models and sends about seven short calls to learn its thinking
+    // controls; it keeps the result 30 days. With no model, "auto" (the
+    // workspace's default Router), never omp's own default.
+    const base = `${gatewayUrl}/v1`;
+    const id = model ?? 'auto';
+    const window = contextWindow && namedModel(model) ? contextWindow : OMP_DEFAULT_CONTEXT;
+    const toEnv = (m: ChatModel) => ({ id: m.id, contextWindow: m.contextWindow ?? OMP_DEFAULT_CONTEXT });
+    const picker = pickerModels(ctx, OMP_DEFAULT_CONTEXT, (m) => JSON.stringify(toEnv(m)).length + 1);
+    // undefined: the preview, before the key exists; null: read, and Stav knows none.
+    const describeWindow = contextWindow && namedModel(model)
+      ? `a context window of ${contextWindow} tokens (the model's in your workspace)`
+      : contextWindow === undefined && namedModel(model)
+        ? "the model's largest context window in your workspace, read from Stav"
+        : `a context window of ${OMP_DEFAULT_CONTEXT} tokens (omp compacts the chat by it)`;
+    const modelLine = model ? `model ${model}` : "model auto (your workspace's default Router)";
+    const noteLine = 'note: omp runs the commands the model writes without asking, and those commands can read STAV_OMP_API_KEY from their environment; run it in a folder or container where that is safe';
+    return {
+      program: 'omp',
+      args: ['--extension', OMP_EXTENSION_FILE, '--offline'],
+      env: {
+        STAV_OMP_API_KEY: key,
+        STAV_OMP_BASE_URL: base,
+        STAV_OMP_MODEL: id,
+        STAV_OMP_CONTEXT_WINDOW: String(window),
+        STAV_OMP_MAX_TOKENS: String(OMP_MAX_TOKENS),
+        STAV_OMP_MODELS: JSON.stringify(picker.models.map(toEnv)),
+      },
+      unset: [],
+      describe: [
+        `Oh My Pi with a "${OMP_PROVIDER}" provider at ${base}, loaded from a file that ships with the Stav CLI, for this run only (no provider settings are written to ~/.omp/agent)`,
+        'STAV_OMP_API_KEY=<the key, in the environment only>',
+        modelLine,
+        "the model is set when the session starts: choose it with stav launch --model, not with omp's own --model",
+        describeWindow,
+        describePicker(picker.models, picker.dropped, ctx, '/model'),
+        `at most ${OMP_MAX_TOKENS} output tokens per call`,
+        "the first use of a model sends about seven short calls to learn its thinking settings (omp keeps the result for 30 days)",
+        '--offline (titles, subagents and other side work stay on Stav, not on another provider you signed in to)',
+        "omp still refreshes its model catalogue at catalog.stencil.so and checks for updates at build.stencil.so",
+        noteLine,
+        'run one task without the chat screen after --, for example: stav launch omp -- -p "fix the failing test"',
+      ],
+      summary: modelLine,
+      warning: 'Oh My Pi runs commands without asking.',
+    };
+  },
+  async conflicts(home = os.homedir(), cwd = process.cwd(), env = process.env, appArgs = []) {
+    // A "stav-cli" provider in omp's own models.yml does not move the key:
+    // the extension's address wins (checked with omp 19.4.5). It does change
+    // the models and limits omp uses, and makes omp probe Stav, so the launch
+    // stops and says so. The check reads the agent folder omp reads for the
+    // default profile. Not checked: a named profile (--profile, OMP_PROFILE)
+    // or PI_CONFIG_DIR, which keep their own models.yml elsewhere.
+    if (appArgs.some((a) => a === '--model' || a.startsWith('--model='))) {
+      return 'stav launch oh-my-pi sets the model itself. Give it with stav launch --model <id>, not after --.';
+    }
+    const configured = env.PI_CODING_AGENT_DIR;
+    const expanded = configured
+      ? configured === '~' || configured.startsWith('~/') ? path.join(home, configured.slice(1)) : configured
+      : path.join(home, '.omp', 'agent');
+    const dir = path.resolve(cwd, expanded);
+    for (const name of ['models.yml', 'models.yaml', 'models.json']) {
+      const file = path.join(dir, name);
+      let text: string;
+      try {
+        text = await fs.readFile(file, 'utf8');
+      } catch {
+        continue; // No file: nothing overrides.
+      }
+      if (text.includes(OMP_PROVIDER)) {
+        return `omp's ${name} (${file}) has an entry for "${OMP_PROVIDER}", which would change the launch. Remove it, then run stav launch again.`;
+      }
+    }
+    return null;
+  },
+};
+
 /** The folder Hermes reads its fixed overlay from; built next to this module (npm run build copies it). */
 export const HERMES_MANAGED_DIR = fileURLToPath(new URL('./hermes-managed/', import.meta.url));
 
@@ -812,7 +918,89 @@ const hermesAgent: Adapter = {
   },
 };
 
-export const ADAPTERS: readonly Adapter[] = [claudeCode, codex, deepseekHarness, kiloCode, githubCopilot, pi, hermesAgent];
+/**
+ * Variables from the person's shell that would change a Kimi Code launch:
+ * the rest of the KIMI_MODEL_* family (sizes, sampling and thinking settings
+ * made for another model) and custom headers, which on some protocols can
+ * replace the Authorization header.
+ */
+export const KIMI_UNSET = [
+  'KIMI_MODEL_CAPABILITIES',
+  'KIMI_MODEL_DISPLAY_NAME',
+  'KIMI_MODEL_MAX_OUTPUT_SIZE',
+  'KIMI_MODEL_MAX_COMPLETION_TOKENS',
+  'KIMI_MODEL_MAX_TOKENS',
+  'KIMI_MODEL_REASONING_KEY',
+  'KIMI_MODEL_THINKING_EFFORT',
+  'KIMI_MODEL_THINKING_KEEP',
+  'KIMI_MODEL_ADAPTIVE_THINKING',
+  'KIMI_MODEL_TEMPERATURE',
+  'KIMI_MODEL_TOP_P',
+  'KIMI_CODE_CUSTOM_HEADERS',
+] as const;
+
+const kimiCode: Adapter = {
+  name: 'kimi-code',
+  apps: ['kimi-code'],
+  displayName: 'Kimi Code',
+  program: 'kimi',
+  scopes: ['inference:messages'],
+  wantsContextWindow: namedModel,
+  plan({ gatewayUrl, key, model, contextWindow }) {
+    // Kimi Code builds this run's model from the KIMI_MODEL_* variables, in
+    // memory: nothing is written to ~/.kimi-code/config.toml (checked with
+    // Kimi Code 2.9.0). The Anthropic Messages format is the path the app
+    // test proved for every model: on the OpenAI format Kimi Code always
+    // sends prompt_cache_key, which Mistral-served models refuse. The
+    // Anthropic SDK adds /v1/messages itself, so the base URL is the origin.
+    // With no model, "auto" (the workspace's default Router).
+    const id = model ?? 'auto';
+    const env: Record<string, string> = {
+      KIMI_MODEL_PROVIDER_TYPE: 'anthropic',
+      KIMI_MODEL_BASE_URL: gatewayUrl,
+      KIMI_MODEL_NAME: id,
+      KIMI_MODEL_API_KEY: key,
+      // Telemetry and the update check go to Kimi's servers, not to Stav.
+      KIMI_DISABLE_TELEMETRY: '1',
+      KIMI_CODE_NO_AUTO_UPDATE: '1',
+    };
+    if (contextWindow && namedModel(id)) env.KIMI_MODEL_MAX_CONTEXT_SIZE = String(contextWindow);
+    const describeWindow = env.KIMI_MODEL_MAX_CONTEXT_SIZE
+      ? `KIMI_MODEL_MAX_CONTEXT_SIZE=${env.KIMI_MODEL_MAX_CONTEXT_SIZE} (the model's context window in your workspace)`
+      : contextWindow === undefined && namedModel(id)
+        ? "KIMI_MODEL_MAX_CONTEXT_SIZE=<the model's largest context window in your workspace, read from Stav>"
+        : "Kimi Code's own context window figure, 262,144 tokens (Stav states none for this model or Router)";
+    const modelLine = model ? `model ${model}` : "model auto (your workspace's default Router)";
+    const noteLine = 'note: Kimi Code runs the commands the model writes and edits files. It asks first unless you pass --yolo or --auto, or your ~/.kimi-code/config.toml sets another permission mode; with -p it runs them without asking. Those commands can read KIMI_MODEL_API_KEY from their environment; run it in a folder or container where that is safe';
+    return {
+      program: 'kimi',
+      args: [],
+      env,
+      unset: [...KIMI_UNSET, ...(env.KIMI_MODEL_MAX_CONTEXT_SIZE ? [] : ['KIMI_MODEL_MAX_CONTEXT_SIZE'])],
+      describe: [
+        `Kimi Code with Stav at ${gatewayUrl} as its model, Anthropic Messages format, for this run only (~/.kimi-code/config.toml is not changed)`,
+        'KIMI_MODEL_API_KEY=<the key, in the environment only>',
+        modelLine,
+        describeWindow,
+        'KIMI_DISABLE_TELEMETRY=1 and KIMI_CODE_NO_AUTO_UPDATE=1 (no telemetry or update check to Kimi)',
+        'if you are signed in to a Kimi account, its web fetch tool still goes through Kimi',
+        noteLine,
+        'run one task without the chat screen after --, for example: stav launch kimi-code -- -p "fix the failing test"',
+      ],
+      summary: modelLine,
+      warning: 'Kimi Code runs commands and edits files; it asks first, except with -p, --yolo or --auto.',
+    };
+  },
+  async conflicts(_home, _cwd, _env, appArgs = []) {
+    // -m picks a model from config.toml instead of the one the launch built.
+    const hit = appArgs.find((a) => a === '-m' || a === '--model' || a.startsWith('--model='));
+    return hit
+      ? `${hit} after -- picks a model from your Kimi Code config instead of Stav. Use stav launch kimi-code --model <model> instead.`
+      : null;
+  },
+};
+
+export const ADAPTERS: readonly Adapter[] = [claudeCode, codex, deepseekHarness, kiloCode, githubCopilot, pi, ohMyPi, hermesAgent, kimiCode];
 
 /** Names a person may type for an app (DECIDE-APPS-P: `claude` → claude-code). */
 export const ALIASES: Readonly<Record<string, string>> = {
@@ -821,6 +1009,8 @@ export const ALIASES: Readonly<Record<string, string>> = {
   kilo: 'kilo-code',
   copilot: 'github-copilot',
   hermes: 'hermes-agent',
+  omp: 'oh-my-pi',
+  kimi: 'kimi-code',
 };
 
 export function resolveApp(name: string): string {

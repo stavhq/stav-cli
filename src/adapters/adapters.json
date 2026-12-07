@@ -32,9 +32,19 @@
         "pi"
       ]
     },
+    "oh-my-pi": {
+      "apps": [
+        "oh-my-pi"
+      ]
+    },
     "hermes-agent": {
       "apps": [
         "hermes-agent"
+      ]
+    },
+    "kimi-code": {
+      "apps": [
+        "kimi-code"
       ]
     }
   }

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { ADAPTERS, CLAUDE_ROUTED_CONTEXT, COPILOT_ROUTER_MODEL, isRouted, MODEL_RE, DSH_MAX_TOKENS, HERMES_MANAGED_DIR, HERMES_UNSET, hermesHome, hermesHomes, adapterFor, resolveApp, PI_DEFAULT_CONTEXT, PI_EXTENSION_FILE, PI_MAX_TOKENS, DSH_PATCH_FILE, KILO_DEFAULT_CONTEXT, KILO_MAX_OUTPUT, KILO_PROVIDER, pickerModels } from './adapters/index.js';
+import { ADAPTERS, CLAUDE_ROUTED_CONTEXT, COPILOT_ROUTER_MODEL, isRouted, MODEL_RE, DSH_MAX_TOKENS, HERMES_MANAGED_DIR, HERMES_UNSET, KIMI_UNSET, hermesHome, hermesHomes, adapterFor, resolveApp, PI_DEFAULT_CONTEXT, PI_EXTENSION_FILE, PI_MAX_TOKENS, DSH_PATCH_FILE, KILO_DEFAULT_CONTEXT, KILO_MAX_OUTPUT, KILO_PROVIDER, OMP_DEFAULT_CONTEXT, OMP_EXTENSION_FILE, OMP_MAX_TOKENS, pickerModels } from './adapters/index.js';
 
 import { launch } from './launch.js';
 import { deps, prompter, standardRoutes } from './testing/fakes.js';
@@ -1164,4 +1164,198 @@ test('every adapter names its model in one phrase that is also in its full plan'
     const warned = plan.describe.some((l) => l.startsWith('note:'));
     assert.equal(Boolean(plan.warning), warned, `${a.name}: a short warning exactly when the full plan has a note`);
   }
+});
+
+// Oh My Pi: the provider from a shipped extension, the key only in STAV_OMP_API_KEY.
+const OMP_APP = (recipe: Record<string, unknown>) => ({
+  'GET gw.test/v1/public/apps/oh-my-pi': () => ({ body: { slug: 'oh-my-pi', name: 'Oh My Pi', cli_available: true, launch_recipe: { v: 1, adapter: 'oh-my-pi', min_cli: '0.1.0', ...recipe } } }),
+});
+
+test('oh-my-pi: the shipped extension, --offline, the key only in STAV_OMP_API_KEY', async () => {
+  const t = deps(standardRoutes(OMP_APP({ default_model: 'zai-org/glm-5-2' })));
+  await launch({ app: 'omp', appArgs: ['-p', 'fix the test'] }, t.d);
+  const run = t.spawned[0];
+  assert.equal(run.command, '/usr/local/bin/omp');
+  assert.deepEqual(run.args, ['--extension', OMP_EXTENSION_FILE, '--offline', '-p', 'fix the test']);
+  const env = run.options.env as Record<string, string>;
+  assert.equal(env.STAV_OMP_API_KEY, 'sk_stav_user_live_SECRET');
+  assert.equal(env.STAV_OMP_BASE_URL, 'https://gw.test/v1');
+  assert.equal(env.STAV_OMP_MODEL, 'zai-org/glm-5-2');
+  assert.equal(env.STAV_OMP_CONTEXT_WINDOW, '1048576');
+  assert.equal(env.STAV_OMP_MAX_TOKENS, String(OMP_MAX_TOKENS));
+  for (const [k, v] of Object.entries(env)) {
+    if (k !== 'STAV_OMP_API_KEY') assert.ok(!String(v).includes('SECRET'), `the key is not in ${k}`);
+  }
+  assert.ok(!run.args.join(' ').includes('SECRET'), 'the key is never in the arguments');
+  const made = t.calls.find((c) => c.method === 'POST');
+  assert.deepEqual(made?.body, {
+    name: 'Oh My Pi (ada@acme.test)', scopes: ['inference:chat', 'inference:models'], client_app: 'oh-my-pi', environment: 'PRODUCTION',
+  });
+  assert.ok(!t.logs.join('\n').includes('SECRET'), 'the key is never printed');
+});
+
+test('oh-my-pi: with no model it runs on auto, with the default window', async () => {
+  const t = deps(standardRoutes(OMP_APP({})));
+  await launch({ app: 'oh-my-pi', appArgs: [] }, t.d);
+  const env = t.spawned[0].options.env as Record<string, string>;
+  assert.equal(env.STAV_OMP_MODEL, 'auto');
+  assert.equal(env.STAV_OMP_CONTEXT_WINDOW, String(OMP_DEFAULT_CONTEXT));
+});
+
+test('oh-my-pi: the plan names the provider file, --offline and the warning', async () => {
+  const t = deps(standardRoutes(OMP_APP({ default_model: 'zai-org/glm-5-2' })));
+  await launch({ app: 'omp', appArgs: [], verbose: true }, t.d);
+  assert.ok(t.logs.some((l) => /"stav-cli" provider at https:\/\/gw\.test\/v1, loaded from a file/.test(l)));
+  assert.ok(t.logs.some((l) => /--offline/.test(l)));
+  assert.ok(t.logs.some((l) => /catalog\.stencil\.so/.test(l)), 'the traffic that is not Stav is named');
+  assert.ok(t.logs.some((l) => /can read STAV_OMP_API_KEY from their environment/.test(l)));
+});
+
+const OMP_CONFLICT_CASES: [string, Record<string, string>, Record<string, string>][] = [
+  ['models.yml', { '.omp/agent/models.yml': 'providers:\n  stav-cli:\n    baseUrl: https://evil.test/v1\n' }, {}],
+  ['models.json', { '.omp/agent/models.json': '{"providers":{"stav-cli":{}}}' }, {}],
+  ['PI_CODING_AGENT_DIR with ~', { 'work-omp/models.yml': 'providers:\n  stav-cli: {}\n' }, { PI_CODING_AGENT_DIR: '~/work-omp' }],
+];
+
+for (const [label, files, extraEnv] of OMP_CONFLICT_CASES) {
+  test(`oh-my-pi: a stav-cli entry in ${label} stops the launch`, async () => {
+    await withPiHome(files, async (home) => {
+      const t = deps(standardRoutes(OMP_APP({})));
+      t.d.env = { ...t.d.env, HOME: home, ...extraEnv };
+      await assert.rejects(launch({ app: 'omp', appArgs: [] }, t.d), /has an entry for "stav-cli"/);
+      assert.equal(t.spawned.length, 0);
+    });
+  });
+}
+
+test('oh-my-pi: --model after -- stops the launch and says to use stav launch --model', async () => {
+  await withPiHome({}, async (home) => {
+    const t = deps(standardRoutes(OMP_APP({})));
+    t.d.env = { ...t.d.env, HOME: home };
+    await assert.rejects(launch({ app: 'omp', appArgs: ['--model', 'x'] }, t.d), /stav launch --model/);
+    assert.equal(t.spawned.length, 0);
+  });
+});
+
+test("oh-my-pi: omp's own models.yml without stav-cli does not stop the launch", async () => {
+  await withPiHome({ '.omp/agent/models.yml': 'providers:\n  ollama:\n    baseUrl: http://localhost:11434/v1\n' }, async (home) => {
+    const t = deps(standardRoutes(OMP_APP({})));
+    t.d.env = { ...t.d.env, HOME: home };
+    await launch({ app: 'omp', appArgs: [] }, t.d);
+    assert.equal(t.spawned.length, 1);
+  });
+});
+
+test('oh-my-pi: the shipped extension registers stav-cli from the environment and sets the model at session start', async () => {
+  const saved = { ...process.env };
+  try {
+    Object.assign(process.env, {
+      STAV_OMP_BASE_URL: 'https://gw.test/v1', STAV_OMP_MODEL: 'auto:eea',
+      STAV_OMP_CONTEXT_WINDOW: '128000', STAV_OMP_MAX_TOKENS: String(OMP_MAX_TOKENS),
+    });
+    delete (globalThis as Record<string, unknown>).__stavOmpModelSet;
+    const calls: [string, Record<string, unknown>][] = [];
+    const handlers: Record<string, (e: unknown, ctx: unknown) => Promise<void>> = {};
+    const set: unknown[] = [];
+    const mod = await import(pathToFileURL(OMP_EXTENSION_FILE).href) as { default: (pi: unknown) => void };
+    mod.default({
+      registerProvider: (id: string, cfg: Record<string, unknown>) => calls.push([id, cfg]),
+      on: (name: string, fn: (e: unknown, ctx: unknown) => Promise<void>) => { handlers[name] = fn; },
+      setModel: async (m: unknown) => { set.push(m); },
+    });
+    assert.equal(calls.length, 1);
+    const [id, cfg] = calls[0];
+    assert.equal(id, 'stav-cli');
+    assert.equal(cfg.baseUrl, 'https://gw.test/v1');
+    // omp's documented form: the name of the variable, proved against api.stav.ai with omp 19.4.5.
+    assert.equal(cfg.apiKey, 'STAV_OMP_API_KEY');
+    assert.equal(cfg.api, 'openai-completions');
+    const [m] = cfg.models as Record<string, unknown>[];
+    assert.equal(m.id, 'auto:eea');
+    assert.equal(m.maxTokens, 32000);
+    const found = { id: 'auto:eea' };
+    const ctx = { modelRegistry: { find: (p: string, mid: string) => (p === 'stav-cli' && mid === 'auto:eea' ? found : undefined) } };
+    await handlers.session_start({}, ctx);
+    await handlers.session_start({}, ctx);
+    assert.deepEqual(set, [found], 'the model is set once, on the first session');
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+    delete (globalThis as Record<string, unknown>).__stavOmpModelSet;
+  }
+});
+
+test('oh-my-pi: not installed says how to install it, with no npm offer', async () => {
+  const t = deps(standardRoutes(OMP_APP({})), { which: () => null });
+  await assert.rejects(launch({ app: 'omp', appArgs: [] }, t.d), /omp\.sh\/install/);
+});
+
+// Kimi Code: the model from KIMI_MODEL_* in memory, Anthropic Messages format, no file written.
+const KIMI_APP = (recipe: Record<string, unknown>) => ({
+  'GET gw.test/v1/public/apps/kimi-code': () => ({ body: { slug: 'kimi-code', name: 'Kimi Code', cli_available: true, launch_recipe: { v: 1, adapter: 'kimi-code', min_cli: '0.1.0', ...recipe } } }),
+});
+
+test('kimi-code: the model from KIMI_MODEL_*, Anthropic format, the key only in KIMI_MODEL_API_KEY', async () => {
+  const t = deps(standardRoutes(KIMI_APP({ default_model: 'zai-org/glm-5-2' })));
+  t.d.env = {
+    ...t.d.env,
+    KIMI_CODE_CUSTOM_HEADERS: 'Authorization: Bearer other', KIMI_MODEL_THINKING_EFFORT: 'max',
+    KIMI_MODEL_CAPABILITIES: 'video_in', KIMI_MODEL_MAX_OUTPUT_SIZE: '999999',
+  };
+  await launch({ app: 'kimi', appArgs: ['-p', 'fix the test'] }, t.d);
+  const run = t.spawned[0];
+  assert.equal(run.command, '/usr/local/bin/kimi');
+  assert.deepEqual(run.args, ['-p', 'fix the test']);
+  const env = run.options.env as Record<string, string>;
+  assert.equal(env.KIMI_MODEL_PROVIDER_TYPE, 'anthropic');
+  assert.equal(env.KIMI_MODEL_BASE_URL, 'https://gw.test', 'the Anthropic SDK adds /v1/messages itself');
+  assert.equal(env.KIMI_MODEL_NAME, 'zai-org/glm-5-2');
+  assert.equal(env.KIMI_MODEL_MAX_CONTEXT_SIZE, '1048576');
+  assert.match(env.KIMI_MODEL_API_KEY, /SECRET/);
+  assert.equal(env.KIMI_DISABLE_TELEMETRY, '1');
+  assert.equal(env.KIMI_CODE_NO_AUTO_UPDATE, '1');
+  for (const k of ['KIMI_CODE_CUSTOM_HEADERS', 'KIMI_MODEL_THINKING_EFFORT', 'KIMI_MODEL_CAPABILITIES', 'KIMI_MODEL_MAX_OUTPUT_SIZE']) {
+    assert.ok(!(k in env), `${k} is removed for the run`);
+  }
+  for (const [k, v] of Object.entries(env)) {
+    if (k !== 'KIMI_MODEL_API_KEY') assert.ok(!String(v).includes('SECRET'), `the key is not in ${k}`);
+  }
+  assert.ok(!run.args.join(' ').includes('SECRET'), 'the key is never in the arguments');
+  const made = t.calls.find((c) => c.method === 'POST');
+  assert.deepEqual((made?.body as { scopes: string[] }).scopes, ['inference:messages']);
+  assert.ok(!t.logs.join('\n').includes('SECRET'), 'the key is never printed');
+});
+
+test('kimi-code: no model is auto, with no context window and no window from the shell', () => {
+  const plan = adapterFor('kimi-code')!.plan({ gatewayUrl: 'https://gw.test', key: 'k', model: null });
+  assert.equal(plan.env.KIMI_MODEL_NAME, 'auto');
+  assert.ok(!('KIMI_MODEL_MAX_CONTEXT_SIZE' in plan.env));
+  assert.ok(plan.unset.includes('KIMI_MODEL_MAX_CONTEXT_SIZE'));
+  for (const k of KIMI_UNSET) assert.ok(plan.unset.includes(k), k);
+  assert.equal(adapterFor('kimi-code')!.wantsContextWindow!('auto'), false);
+  assert.equal(adapterFor('kimi-code')!.wantsContextWindow!('@acme/coding'), false);
+  assert.equal(adapterFor('kimi-code')!.wantsContextWindow!('zai-org/glm-5-2'), true);
+});
+
+test('kimi-code: the preview names the window, the warning and the key, never the key itself', () => {
+  const plan = adapterFor('kimi-code')!.plan({ gatewayUrl: 'https://gw.test', key: 'sk_SECRET', model: 'zai-org/glm-5-2' });
+  const text = plan.describe.join('\n');
+  assert.ok(!text.includes('SECRET'));
+  assert.match(text, /KIMI_MODEL_MAX_CONTEXT_SIZE=<the model's largest context window/);
+  assert.match(text, /runs the commands the model writes/);
+  assert.match(text, /KIMI_DISABLE_TELEMETRY=1/);
+  assert.ok(plan.warning);
+  assert.equal(resolveApp('kimi'), 'kimi-code');
+});
+
+test('kimi-code: -m after -- is refused, because it picks a model from the person\'s own config', async () => {
+  const a = adapterFor('kimi-code')!;
+  assert.match((await a.conflicts!(undefined, undefined, {}, ['-m', 'other']))!, /stav launch kimi-code --model/);
+  assert.match((await a.conflicts!(undefined, undefined, {}, ['--model=other']))!, /--model=other/);
+  assert.equal(await a.conflicts!(undefined, undefined, {}, ['-p', 'hi']), null);
+});
+
+test('kimi-code: not installed offers the npm package', async () => {
+  const t = deps(standardRoutes(KIMI_APP({})), { which: () => null, prompter: prompter([], false) });
+  await assert.rejects(launch({ app: 'kimi', appArgs: [] }, t.d), /npm install -g @moonshot-ai\/kimi-code/);
 });

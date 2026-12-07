@@ -63,12 +63,15 @@ export const INSTALL_PACKAGE: Readonly<Record<string, string>> = {
   kilo: '@kilocode/cli',
   copilot: '@github/copilot',
   pi: '@earendil-works/pi-coding-agent',
+  kimi: '@moonshot-ai/kimi-code',
 };
 
 export const INSTALL_HINT: Readonly<Record<string, string>> = {
   ...Object.fromEntries(Object.entries(INSTALL_PACKAGE).map(([program, pkg]) => [program, `npm install -g ${pkg}`])),
   // Not on npm: Hermes installs with its own installer, so the CLI only says where.
   hermes: 'its installer, see https://hermes-agent.nousresearch.com/docs/getting-started/quickstart',
+  // A Bun package (its command is a TypeScript file run by Bun), so not installed with npm.
+  omp: 'curl -fsSL https://omp.sh/install | sh, or bun install -g @oh-my-pi/pi-coding-agent (see https://omp.sh)',
 };
 
 interface StoredKey {
