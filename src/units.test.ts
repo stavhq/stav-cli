@@ -90,6 +90,16 @@ test('adapters.json is byte-identical to the copy the Stav API checks recipes ag
   assert.equal(mine, readFileSync(SERVER_COPY, 'utf8'));
 });
 
+const PORTAL_INSTALL_COPY = path.join(HERE, '..', '..', 'heimdall-customer-portal', 'src', 'components', 'agent-setup', 'agent-install.json');
+
+// One-prompt spec R-16 / AC-15: the setup page is generated from the portal's
+// copy (mirrored to the website), `stav setup` reads this one. Skipped in
+// the public mirror, where the portal is not.
+test('agent-install.json is byte-identical to the copy the setup page is built from', { skip: !existsSync(PORTAL_INSTALL_COPY) }, () => {
+  const mine = readFileSync(path.join(HERE, 'setup', 'agent-install.json'), 'utf8');
+  assert.equal(mine, readFileSync(PORTAL_INSTALL_COPY, 'utf8'), 'change all three copies of agent-install.json in one commit');
+});
+
 test('the key goes only into the environment, never into arguments', () => {
   for (const a of ADAPTERS) {
     const plan = a.plan({ gatewayUrl: 'https://gw', key: 'sk_stav_live_K', model: 'm/x' });

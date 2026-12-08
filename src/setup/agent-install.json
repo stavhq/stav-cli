@@ -1,0 +1,806 @@
+{
+  "_comment": "The agents that `stav setup` and the setup page know, with only what was run and proven on agent-lab (P0 and P1, 2026-12-08): no install or sign-in command wrote a file in the working folder, and an empty list means nothing was proven. The tier-3 skills command is `npx_skills` with `<agent>` replaced by the row's `npx_skills_agent`. `clicks` is the click path of an agent that is GUI only (`program` null); `config_edit` is a file and the entry to add where the agent has no command for it; `restart` says what makes the agent see the plugin: `reload` (a reload command or in-session reload), `new_session` or `restart`, and null where no run proved it yet (P6 walks it; the GUI rows take it from the docs page, as their notes say); `listed` false keeps a row off every public surface. The plugin folder must not hold an Agent Plugins 1.0 plugin.json: with its $schema, Codex, Copilot and omp drop the MCP server (P1). Three byte-identical copies (R-16, AC-15): stav-cli/src/setup/ and the agent-setup pair in heimdall-customer-portal (canonical) and heimdall-website; change all three in one commit.",
+  "version": 2,
+  "verified": "2026-12-08",
+  "npx_skills": [
+    "npx",
+    "-y",
+    "skills",
+    "add",
+    "https://github.com/stavhq/customer-skills/tree/main/plugins/stav/skills",
+    "-g",
+    "-a",
+    "<agent>",
+    "-y"
+  ],
+  "agents": {
+    "claude-code": {
+      "name": "Claude Code",
+      "tier": 1,
+      "tested_version": "2.1.337",
+      "program": "claude",
+      "can_run_shell": true,
+      "detect": [
+        [
+          "claude",
+          "--version"
+        ]
+      ],
+      "install": [
+        [
+          "claude",
+          "plugin",
+          "marketplace",
+          "add",
+          "stavhq/customer-skills"
+        ],
+        [
+          "claude",
+          "plugin",
+          "install",
+          "stav@customer-skills"
+        ]
+      ],
+      "update": [],
+      "reload": [],
+      "mcp_add": [],
+      "mcp_sign_in": [],
+      "in_session": [
+        "/plugin",
+        "/reload-plugins",
+        "/mcp"
+      ],
+      "npx_skills_agent": null,
+      "writes": [
+        "~/.claude/settings.json",
+        "~/.claude/plugins/"
+      ],
+      "notes": [
+        "The plugin brings the MCP server: on the local build, `claude mcp list` showed plugin:stav:stav, needs authentication. After the install from GitHub, `claude mcp list` ran only once a server named stav-direct had been added by hand on the same URL, and it showed only stav-direct.",
+        "The MCP sign-in is in a session only (/mcp). There is no shell sign-in command.",
+        "`claude mcp add` writes ~/.claude.json. Adding the marketplace from a local folder also wrote it; from GitHub it did not.",
+        "No update command was run.",
+        "P6 walk (2026-12-08, Claude Code 2.1.337): after the install the session offered to turn the plugin on (as /reload-plugins does); `/mcp` → plugin:stav:stav → Authenticate signed in, and the tools answered in the same session. `/plugin` was not needed. A stav server added by hand on the same URL hides the plugin's server, so /mcp shows one."
+      ],
+      "clicks": null,
+      "config_edit": null,
+      "restart": "reload",
+      "listed": true
+    },
+    "codex": {
+      "name": "Codex",
+      "tier": 1,
+      "tested_version": "0.174.0",
+      "program": "codex",
+      "can_run_shell": true,
+      "detect": [
+        [
+          "codex",
+          "--version"
+        ]
+      ],
+      "install": [
+        [
+          "codex",
+          "plugin",
+          "marketplace",
+          "add",
+          "stavhq/customer-skills"
+        ],
+        [
+          "codex",
+          "plugin",
+          "add",
+          "stav@customer-skills"
+        ]
+      ],
+      "update": [
+        [
+          "codex",
+          "plugin",
+          "marketplace",
+          "upgrade",
+          "customer-skills"
+        ]
+      ],
+      "reload": [],
+      "mcp_add": [],
+      "mcp_sign_in": [
+        [
+          "codex",
+          "mcp",
+          "login",
+          "stav"
+        ]
+      ],
+      "in_session": [],
+      "npx_skills_agent": "codex",
+      "writes": [
+        "~/.codex/config.toml",
+        "~/.codex/.tmp/marketplaces/",
+        "~/.codex/plugins/cache/",
+        "~/.codex/.credentials.json"
+      ],
+      "notes": [
+        "`codex plugin add` also enables the plugin. There is no `plugin install`.",
+        "The plugin brings the MCP server. Do not also run `codex mcp add stav`.",
+        "By Codex's source (not seen in this check), `codex mcp add <name> --url ...` starts the browser sign-in at once when the server offers OAuth. Not needed: the plugin brings the server.",
+        "`codex mcp login stav` waits for the browser callback on 127.0.0.1 and stops after 5 minutes. No flag makes this longer; `--no-browser` prints the URL and takes the pasted redirect URL.",
+        "The update command rewrote the plugin cache; no version change was seen in this check.",
+        "By Codex's docs, a new session loads the plugin's skills (not run).",
+        "Adding an Agent Plugins 1.0 plugins/stav/plugin.json (with $schema) makes this agent drop the plugin's MCP server; the skills still load (P1, agent-lab).",
+        "`npx plugins add` also installs it for Codex: it registers our own marketplace in ~/.codex/config.toml, not OpenAI's curated list (P1, from a local copy)."
+      ],
+      "clicks": null,
+      "config_edit": null,
+      "restart": "new_session",
+      "listed": true
+    },
+    "github-copilot": {
+      "name": "GitHub Copilot CLI",
+      "tier": 1,
+      "tested_version": "1.0.122",
+      "program": "copilot",
+      "can_run_shell": true,
+      "detect": [
+        [
+          "copilot",
+          "--version"
+        ]
+      ],
+      "install": [
+        [
+          "copilot",
+          "plugin",
+          "marketplace",
+          "add",
+          "stavhq/customer-skills"
+        ],
+        [
+          "copilot",
+          "plugin",
+          "install",
+          "stav@customer-skills"
+        ]
+      ],
+      "update": [
+        [
+          "copilot",
+          "plugin",
+          "marketplace",
+          "update",
+          "customer-skills"
+        ],
+        [
+          "copilot",
+          "plugin",
+          "update",
+          "stav@customer-skills"
+        ]
+      ],
+      "reload": [],
+      "mcp_add": [],
+      "mcp_sign_in": [],
+      "in_session": [
+        "/mcp auth stav"
+      ],
+      "npx_skills_agent": "github-copilot",
+      "writes": [
+        "~/.copilot/settings.json",
+        "~/.copilot/config.json",
+        "~/.copilot/installed-plugins/",
+        "~/.copilot/logs/"
+      ],
+      "notes": [
+        "Copilot reads our .claude-plugin/marketplace.json. No other manifest is needed.",
+        "The plugin brings the MCP server (source: plugin stav).",
+        "There is no `copilot mcp login`. The MCP sign-in is in a session only (/mcp).",
+        "`copilot plugin marketplace remove` needs `--force` while the plugin is installed.",
+        "The update commands ran when the plugin was already up to date.",
+        "Adding an Agent Plugins 1.0 plugins/stav/plugin.json (with $schema) makes this agent drop the plugin's MCP server; the skills still load (P1, agent-lab).",
+        "`npx plugins add stavhq/customer-skills --target github-copilot` also installs the plugin with its MCP server (P1, from a local copy).",
+        "P6 walk (2026-12-08, Copilot 1.0.122): `/mcp auth stav` signs in within the same session and the tools answer at once; a bare `/mcp` opens a list whose Enter starts the add-server wizard."
+      ],
+      "clicks": null,
+      "config_edit": null,
+      "restart": "reload",
+      "listed": true
+    },
+    "openclaw": {
+      "name": "OpenClaw",
+      "tier": 1,
+      "tested_version": "2026.12.5",
+      "program": "openclaw",
+      "can_run_shell": true,
+      "detect": [
+        [
+          "openclaw",
+          "--version"
+        ]
+      ],
+      "install": [
+        [
+          "openclaw",
+          "plugins",
+          "install",
+          "stav",
+          "--marketplace",
+          "stavhq/customer-skills"
+        ],
+        [
+          "openclaw",
+          "plugins",
+          "enable",
+          "stav"
+        ]
+      ],
+      "update": [],
+      "reload": [
+        [
+          "openclaw",
+          "mcp",
+          "reload"
+        ]
+      ],
+      "mcp_add": [
+        [
+          "openclaw",
+          "mcp",
+          "add",
+          "stav",
+          "--url",
+          "https://stav.ai/mcp",
+          "--transport",
+          "streamable-http",
+          "--auth",
+          "oauth"
+        ]
+      ],
+      "mcp_sign_in": [
+        [
+          "openclaw",
+          "mcp",
+          "login",
+          "stav"
+        ]
+      ],
+      "in_session": [],
+      "npx_skills_agent": "openclaw",
+      "writes": [
+        "~/.openclaw/extensions/stav/",
+        "~/.openclaw/openclaw.json",
+        "~/.openclaw/openclaw.json.bak",
+        "~/.openclaw/config-journal-fingerprint.key",
+        "~/.openclaw/state/",
+        "~/.openclaw/client/",
+        "~/.openclaw/logs/"
+      ],
+      "notes": [
+        "With a terminal and no flags, the plugin install asks twice ([y/N] trust, then capabilities) and installs enabled (P1). Never add `--force` or `--accept-capabilities` (DECIDE-OPS-Q).",
+        "OpenClaw reads the Codex manifest and ignores its defaultPrompt when it has more than 3 entries.",
+        "`openclaw mcp add` without `--auth oauth` saves nothing.",
+        "The sign-in callback is 127.0.0.1:8989. The token is in ~/.openclaw/state/.",
+        "`openclaw plugins enable stav` is needed after a reinstall; on a first install the plugin was already enabled.",
+        "Only `openclaw plugins update stav --dry-run` was run.",
+        "The plugin's own MCP server is not an OpenClaw `mcp.servers` entry: `openclaw mcp list` does not see it and it cannot sign in. Add the server with `--auth oauth` and sign in with `openclaw mcp login stav`.",
+        "One server in a session (DECIDE-OPS-L, proven by source and run in P1): an `mcp.servers` entry with the same name replaces the plugin's server. `openclaw mcp configure stav --disable` drops both.",
+        "With a terminal and no flags the install asks twice ([y/N] trust, then capabilities) and installs enabled. The flags were removed from `install` on 2026-12-08 (one-prompt P2, AC-20); the agent hands a confirm with no terminal to the person.",
+        "P6 walk (2026-12-08): asked inside `openclaw chat` (the embedded Gateway), the plugin install and `openclaw mcp login stav` are refused (\"The state owner has no Gateway listener\"); the agent then wrote ~/.openclaw/openclaw.json itself, without asking. The sign-in ran in a terminal with the chat closed."
+      ],
+      "clicks": null,
+      "config_edit": null,
+      "restart": "reload",
+      "listed": true
+    },
+    "oh-my-pi": {
+      "name": "Oh My Pi (omp)",
+      "tier": 1,
+      "tested_version": "19.4.9",
+      "program": "omp",
+      "can_run_shell": true,
+      "detect": [
+        [
+          "omp",
+          "--version"
+        ]
+      ],
+      "install": [
+        [
+          "omp",
+          "plugin",
+          "marketplace",
+          "add",
+          "stavhq/customer-skills"
+        ],
+        [
+          "omp",
+          "plugin",
+          "install",
+          "stav@customer-skills"
+        ]
+      ],
+      "update": [],
+      "reload": [],
+      "mcp_add": [],
+      "mcp_sign_in": [],
+      "in_session": [
+        "/reload-plugins",
+        "/mcp reauth stav:stav"
+      ],
+      "npx_skills_agent": "pi",
+      "writes": [
+        "~/.omp/marketplaces.json",
+        "~/.omp/plugins/",
+        "~/.omp/logs/"
+      ],
+      "notes": [
+        "omp needs Bun.",
+        "The plugin brings the MCP server (seen by omp's own loader on the local build, not by a user command). The sign-in is in a session only.",
+        "`omp plugin --help` says the install scope is user by default, so `omp plugin install` needs no scope flag.",
+        "By omp's source (not run), a server added by hand in a session goes into the working folder unless `--scope user` is given.",
+        "That omp has no shell MCP command is from its docs; the full `omp --help` was not kept.",
+        "`npx skills` has no omp name. `-a pi` writes ~/.agents/skills, and `omp skill list` then showed all 5.",
+        "`omp plugin marketplace update customer-skills` ran; `omp plugin upgrade` ran with `--dry-run` only.",
+        "Adding an Agent Plugins 1.0 plugins/stav/plugin.json (with $schema) makes this agent drop the plugin's MCP server; the skills still load (P1, agent-lab).",
+        "P6 walk (2026-12-08, omp 19.4.9): the plugin's server is named stav:stav and exists only after `/reload-plugins`; `/mcp reauth stav` answers \"Server \\\"stav\\\" not found\". The sign-in callback is localhost:3000."
+      ],
+      "clicks": null,
+      "config_edit": null,
+      "restart": "reload",
+      "listed": true
+    },
+    "hermes-agent": {
+      "name": "Hermes Agent",
+      "tier": 3,
+      "tested_version": "0.23.6",
+      "program": "hermes",
+      "can_run_shell": true,
+      "detect": [
+        [
+          "hermes",
+          "--version"
+        ]
+      ],
+      "install": [],
+      "update": [],
+      "reload": [],
+      "mcp_add": [
+        [
+          "hermes",
+          "config",
+          "set",
+          "mcp_servers.stav",
+          "{url: \"https://stav.ai/mcp\", auth: oauth}"
+        ]
+      ],
+      "mcp_sign_in": [
+        [
+          "hermes",
+          "mcp",
+          "login",
+          "stav"
+        ]
+      ],
+      "in_session": [],
+      "npx_skills_agent": "hermes-agent",
+      "writes": [
+        "~/.hermes/skills/",
+        "~/.agents/.skill-lock.json",
+        "~/.hermes/config.yaml",
+        "~/.hermes/backups/config/",
+        "~/.hermes/cache/",
+        "~/.hermes/logs/",
+        "~/.hermes/mcp-tokens/"
+      ],
+      "notes": [
+        "No plugin route (DECIDE-OPS-T): Hermes needs an Agent Plugins 1.0 plugin.json with $schema, and that file makes Codex, Copilot and omp drop the MCP server. Without it, `hermes plugins install` copies the folder with a warning, and `hermes plugins enable stav` fails with \"No plugin named 'stav'\"; remove it with `hermes plugins remove stav`.",
+        "Skills: `npx_skills` with agent `hermes-agent` (not `hermes`, which the skills CLI refuses) copies the 5 skills to ~/.hermes/skills; `hermes skills list --source local` then shows 5. Hermes's install scan does not run on this route.",
+        "MCP: `hermes config set mcp_servers.stav '{url: \"https://stav.ai/mcp\", auth: oauth}'` gives exactly one server in `hermes mcp list`. Then `hermes mcp login stav`. `hermes mcp add stav --url https://stav.ai/mcp --auth oauth` signs in at once and saves nothing without a terminal.",
+        "The sign-in callback is 127.0.0.1:27890. `--flow device` is another way to sign in.",
+        "The Hermes provider plugin (`hermes plugins install stavhq/hermes-provider-stav#stav`) adds Stav as a model provider and ships the skills; it is a separate route, not this row.",
+        "P6 walk (2026-12-08): under `stav launch hermes` the config and the sign-in token go to the launch's own HERMES_HOME (~/.stav/hermes/<id>), so `hermes mcp login stav` in another terminal signs in a different home. Hermes ran the server and skills commands without asking, and ran the sign-in inside its own tool, which hid the URL."
+      ],
+      "clicks": null,
+      "config_edit": null,
+      "restart": "new_session",
+      "listed": true
+    },
+    "kimi-code": {
+      "name": "Kimi Code",
+      "tier": 2,
+      "tested_version": "2.9.1",
+      "program": "kimi",
+      "can_run_shell": true,
+      "detect": [
+        [
+          "kimi",
+          "--version"
+        ]
+      ],
+      "install": [],
+      "update": [],
+      "reload": [],
+      "mcp_add": [],
+      "mcp_sign_in": [],
+      "in_session": [
+        "/plugins install https://github.com/stavhq/customer-skills",
+        "/reload",
+        "/mcp-config login plugin-stav:stav"
+      ],
+      "npx_skills_agent": "kimi-code-cli",
+      "writes": [
+        "~/.kimi-code/plugins/"
+      ],
+      "notes": [
+        "Kimi has no shell plugin or MCP command (`kimi plugin|mcp|skills --help` print the top-level help). The install is in a session (`/plugins install`), or through its local server (`kimi web`, POST /api/v1/plugins).",
+        "Kimi reads no marketplace.json, and reads a GitHub source only at the repository root: it downloads the latest release tag (codeload tarball) and reads .kimi-plugin/plugin.json there, whose skills is ./plugins/stav/skills. A /tree/main/plugins/stav URL is read as the ref `main/plugins/stav` (before the root manifest was published it failed with \"No manifest\").",
+        "The MCP server comes from the Kimi manifest's mcpServers entry (http, auth oauth) and shows as plugin-stav:stav.",
+        "Proven from GitHub (2026-12-08, build 1.0.28, agents/kimi-gh): `https://github.com/stavhq/customer-skills` installs the latest release tag (v1.0.28): state ok, 5 skills, 1 MCP server (auth-status oauth-required). A /tree/main/plugins/stav URL now also installs, but Kimi saves the ref `main/plugins/stav` as a branch, so use the repository URL. P1c also proved a local copy of the root and of plugins/stav; a second install of the same id updates it in place.",
+        "`npx plugins add --target kimi` installs plugins/stav, rewrites the Kimi manifest and drops `auth: oauth`; do not use it for Kimi.",
+        "P6 walk (2026-12-08, Kimi 2.9.1): the plugin's server is named plugin-stav:stav, so the sign-in is `/mcp-config login plugin-stav:stav`; `/mcp-config login stav` makes the model call the server's authenticate tool instead. Kimi does not run the in-session commands itself: the person types them."
+      ],
+      "clicks": null,
+      "config_edit": null,
+      "restart": "reload",
+      "listed": true
+    },
+    "cline": {
+      "name": "Cline",
+      "tier": 3,
+      "tested_version": "3.0.76",
+      "program": "cline",
+      "can_run_shell": true,
+      "detect": [
+        [
+          "cline",
+          "--version"
+        ]
+      ],
+      "install": [],
+      "update": [],
+      "reload": [],
+      "mcp_add": [
+        [
+          "cline",
+          "mcp",
+          "add",
+          "stav",
+          "https://stav.ai/mcp",
+          "--transport",
+          "http",
+          "--yes"
+        ]
+      ],
+      "mcp_sign_in": [
+        [
+          "cline",
+          "mcp"
+        ]
+      ],
+      "in_session": [],
+      "npx_skills_agent": "cline",
+      "writes": [
+        "~/.cline/data/settings/cline_mcp_settings.json",
+        "~/.agents/skills/",
+        "~/.agents/.skill-lock.json"
+      ],
+      "notes": [
+        "A Cline plugin is a code module; our repository does not install as one.",
+        "`cline mcp add` without `--yes` opens a wizard.",
+        "Cline reads skills from ~/.agents/skills and ~/.cline/skills.",
+        "`cline skill add <url> -g -y` also installs the skills, but it runs `npx skills` itself.",
+        "P6 walk (2026-12-08, Cline 3.0.76): the sign-in is the interactive `cline mcp` menu, choice Authorize OAuth; the callback is 127.0.0.1:1456. With no browser opener (xdg-open) it fails at once with \"Cannot open browser\". The session's /mcp only shows the OAuth error and points to `cline mcp`."
+      ],
+      "clicks": null,
+      "config_edit": null,
+      "restart": "new_session",
+      "listed": true,
+      "sign_in_hint": "a menu: run it in a terminal and choose Authorize OAuth"
+    },
+    "kilo-code": {
+      "name": "Kilo Code",
+      "tier": 3,
+      "tested_version": "7.8.40",
+      "program": "kilo",
+      "can_run_shell": true,
+      "detect": [
+        [
+          "kilo",
+          "--version"
+        ]
+      ],
+      "install": [],
+      "update": [],
+      "reload": [],
+      "mcp_add": [
+        [
+          "kilo",
+          "mcp",
+          "add",
+          "stav",
+          "--url",
+          "https://stav.ai/mcp"
+        ]
+      ],
+      "mcp_sign_in": [
+        [
+          "kilo",
+          "mcp",
+          "auth",
+          "stav"
+        ]
+      ],
+      "in_session": [],
+      "npx_skills_agent": "kilo",
+      "writes": [
+        "~/.config/kilo/kilo.jsonc",
+        "~/.local/share/kilo/",
+        "~/.agents/skills/",
+        "~/.agents/.skill-lock.json"
+      ],
+      "notes": [
+        "`kilo plugin` installs only npm code modules; our repository does not install as one.",
+        "`kilo mcp list` registers an OAuth client with Stav. Do not use it to detect Kilo.",
+        "The sign-in callback is 127.0.0.1:19876. The token is in ~/.local/share/kilo/mcp-auth.json.",
+        "Kilo reads skills from ~/.agents/skills and ~/.kilo/skills: `kilo debug skill` listed all 5 outside a session."
+      ],
+      "clicks": null,
+      "config_edit": null,
+      "restart": "reload",
+      "listed": true
+    },
+    "pi": {
+      "name": "pi",
+      "tier": 2,
+      "tested_version": "1.8.0",
+      "program": "pi",
+      "can_run_shell": true,
+      "detect": [
+        [
+          "pi",
+          "--version"
+        ]
+      ],
+      "install": [
+        [
+          "pi",
+          "install",
+          "git:github.com/stavhq/customer-skills"
+        ]
+      ],
+      "update": [
+        [
+          "pi",
+          "update",
+          "--extensions"
+        ]
+      ],
+      "reload": [],
+      "mcp_add": [
+        [
+          "pi",
+          "mcp",
+          "add",
+          "stav",
+          "--url",
+          "https://stav.ai/mcp"
+        ]
+      ],
+      "mcp_sign_in": [
+        [
+          "pi",
+          "mcp",
+          "login",
+          "stav",
+          "--timeout",
+          "600"
+        ]
+      ],
+      "in_session": [
+        "/reload",
+        "/mcp login stav"
+      ],
+      "npx_skills_agent": "pi",
+      "writes": [
+        "~/.pi/agent/settings.json",
+        "~/.pi/agent/git/",
+        "~/.pi/agent/mcp.json",
+        "~/.pi/agent/mcp-auth.json"
+      ],
+      "notes": [
+        "The package is @earendil-works/pi-coding-agent. The old @mariozechner package has no MCP.",
+        "Proven from GitHub after the publish (2026-12-08, build 1.0.27, agents/pi-gh): `pi install git:github.com/stavhq/customer-skills` loads all 5 skills from the root package.json `pi.skills` entry; `pi update --extensions` ran (already up to date); `pi remove git:github.com/stavhq/customer-skills` cleans up. No pi-package keyword: that would list the repo in pi's gallery.",
+        "`pi install git:` clones the repository and, because it has a root package.json, runs npm install there (writes package-lock.json in the clone, under ~/.pi/agent/git/).",
+        "A pi package carries skills only. The MCP server is always a separate `pi mcp add`.",
+        "`pi mcp add` does not connect. `pi mcp login` takes `--timeout <seconds>`; with 600 the sign-in worked. The callback is on a free 127.0.0.1 port.",
+        "pi reads skills from ~/.agents/skills and ~/.pi/agent/skills.",
+        "The in_session commands come from the agent's own docs or help; this check ran no session, so they are not proven."
+      ],
+      "clicks": null,
+      "config_edit": null,
+      "restart": "reload",
+      "listed": true
+    },
+    "deepseek-harness": {
+      "name": "DeepSeek Harness",
+      "tier": 3,
+      "tested_version": "0.2.2-rc.5",
+      "program": "dsh",
+      "can_run_shell": true,
+      "detect": [
+        [
+          "dsh",
+          "--version"
+        ]
+      ],
+      "install": [],
+      "update": [],
+      "reload": [],
+      "mcp_add": [],
+      "mcp_sign_in": [],
+      "in_session": [],
+      "npx_skills_agent": "universal",
+      "writes": [
+        "~/.agents/skills/",
+        "~/.agents/.skill-lock.json"
+      ],
+      "notes": [
+        "This version has no MCP OAuth, so the Stav MCP server cannot be signed in from it.",
+        "`npx skills` has no DeepSeek Harness agent name; `-a universal` writes ~/.agents/skills. That DeepSeek Harness loads them is from its docs only.",
+        "A DeepSeek Harness bundle added the MCP server to one profile, from a local path only, with no skills and no sign-in. With that bundle still installed, a hand entry in ~/.dsh/cordis.patch.yml gave the same config, so the hand entry alone is not proven."
+      ],
+      "listed": false,
+      "clicks": null,
+      "config_edit": null,
+      "restart": null
+    },
+    "cursor": {
+      "name": "Cursor CLI",
+      "tier": 3,
+      "tested_version": "2026.12.04",
+      "program": "cursor-agent",
+      "can_run_shell": true,
+      "detect": [
+        [
+          "cursor-agent",
+          "--version"
+        ]
+      ],
+      "install": [],
+      "update": [],
+      "reload": [],
+      "mcp_add": [],
+      "mcp_sign_in": [
+        [
+          "cursor-agent",
+          "mcp",
+          "login",
+          "stav"
+        ]
+      ],
+      "in_session": [
+        "/plugin"
+      ],
+      "npx_skills_agent": "cursor",
+      "writes": [
+        "~/.cursor/mcp.json",
+        "~/.cursor/projects/",
+        "~/.agents/skills/",
+        "~/.agents/.skill-lock.json"
+      ],
+      "notes": [
+        "Every `cursor-agent plugin marketplace` command needs a Cursor sign-in, and `cursor-agent plugin install` does not exist. The plugin install is in a session only.",
+        "The id is `cursor` for the Cursor CLI because the Apps catalogue has no Cursor slug. The Cursor app is the row `cursor-app`.",
+        "There is no `cursor-agent mcp add`. Add the server to ~/.cursor/mcp.json by hand: {\"mcpServers\":{\"stav\":{\"url\":\"https://stav.ai/mcp\"}}}. The sign-in worked after that edit.",
+        "The MCP sign-in is per working folder (~/.cursor/projects/<folder>/mcp-auth.json): a sign-in in one folder does not cover another.",
+        "The sign-in callback is localhost:8787.",
+        "`cursor-agent mcp list` registers an OAuth client with Stav. Do not use it to detect Cursor.",
+        "That the Cursor CLI reads ~/.agents/skills is not proven.",
+        "The in_session commands come from the agent's own docs or help; this check ran no session, so they are not proven."
+      ],
+      "clicks": null,
+      "config_edit": {
+        "file": "~/.cursor/mcp.json",
+        "entry": {
+          "mcpServers": {
+            "stav": {
+              "url": "https://stav.ai/mcp"
+            }
+          }
+        }
+      },
+      "restart": null,
+      "listed": true
+    },
+    "claude-desktop": {
+      "name": "Claude Desktop",
+      "tier": 1,
+      "tested_version": null,
+      "program": null,
+      "can_run_shell": false,
+      "detect": [],
+      "install": [],
+      "update": [],
+      "reload": [],
+      "mcp_add": [],
+      "mcp_sign_in": [],
+      "in_session": [],
+      "npx_skills_agent": null,
+      "writes": [],
+      "clicks": [
+        "Customize → Plugins → Add marketplace",
+        "Enter stavhq/customer-skills",
+        "Install Stav",
+        "Start a new chat; type / to see the Stav skills",
+        "No Plugins menu: Customize → Connectors → Add custom connector, URL https://stav.ai/mcp"
+      ],
+      "config_edit": null,
+      "restart": "new_session",
+      "listed": true,
+      "notes": [
+        "The click path is from the agent-setup docs page (docs/corpus/v2/getting-started__agent-setup.md); it was not run in the lab.",
+        "Without plugins on the plan: Customize → Connectors → Add custom connector, URL https://stav.ai/mcp; then each skill under Customize → Skills.",
+        "Update: Customize → Plugins → Check for updates."
+      ]
+    },
+    "cowork": {
+      "name": "Cowork",
+      "tier": 1,
+      "tested_version": null,
+      "program": null,
+      "can_run_shell": false,
+      "detect": [],
+      "install": [],
+      "update": [],
+      "reload": [],
+      "mcp_add": [],
+      "mcp_sign_in": [],
+      "in_session": [],
+      "npx_skills_agent": null,
+      "writes": [],
+      "clicks": [
+        "Customize → Plugins → Add marketplace",
+        "Enter stavhq/customer-skills",
+        "Install Stav",
+        "Start a new chat; type / to see the Stav skills",
+        "No Plugins menu: Customize → Connectors → Add custom connector, URL https://stav.ai/mcp"
+      ],
+      "config_edit": null,
+      "restart": "new_session",
+      "listed": true,
+      "notes": [
+        "The click path is from the agent-setup docs page (docs/corpus/v2/getting-started__agent-setup.md); it was not run in the lab.",
+        "Cowork uses the same Customize menu as Claude Desktop.",
+        "Update: Customize → Plugins → Check for updates."
+      ]
+    },
+    "cursor-app": {
+      "name": "Cursor",
+      "tier": 1,
+      "tested_version": null,
+      "program": null,
+      "can_run_shell": false,
+      "detect": [],
+      "install": [],
+      "update": [],
+      "reload": [],
+      "mcp_add": [],
+      "mcp_sign_in": [],
+      "in_session": [],
+      "npx_skills_agent": null,
+      "writes": [],
+      "clicks": [
+        "Add the plugin marketplace stavhq/customer-skills",
+        "Install stav"
+      ],
+      "config_edit": null,
+      "restart": "new_session",
+      "listed": true,
+      "notes": [
+        "The click path is from the agent-setup docs page (docs/corpus/v2/getting-started__agent-setup.md); it was not run in the lab.",
+        "The plugin brings the MCP server and the skills; Cursor reads our .cursor-plugin files.",
+        "The exact menu names follow Cursor's current documentation."
+      ]
+    }
+  }
+}

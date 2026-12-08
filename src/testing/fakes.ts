@@ -104,3 +104,13 @@ export function deps(routes: Record<string, Handler>, over: Partial<Deps> = {}) 
   };
   return { d, calls: f.calls, spawned, logs, saved, store };
 }
+
+/**
+ * The terminal parts of `AgentDeps` (stav agent watch) when a test does not
+ * look at them: 24 rows, never resized, and no key is ever typed.
+ */
+export const AGENT_TERMINAL = {
+  rows: () => 24,
+  onResize: () => () => undefined,
+  keys: () => () => undefined,
+};

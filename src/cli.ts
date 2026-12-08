@@ -6,23 +6,27 @@
  *   stav workspace [<slug>]
  *   stav apps
  *   stav launch <app> [--model <id>] [--workspace <slug>] [--yes] [--verbose] [-- <app arguments>]
+ *   stav setup [--agent <id>]   (one-prompt setup R-17..R-20)
  *
  * No telemetry (spec B.9). Once a day it asks npm for the newest version
  * (update-check.ts).
  */
 
+import os from 'node:os';
 import { parseArgs } from 'node:util';
 
 import { ADAPTERS } from './adapters/index.js';
 import { appsTable, type AppRow } from './app-names.js';
 import { agentCommand, TIMES } from './agent/index.js';
+import { installGuard } from './agent/output-guard.js';
 import { accessToken, defaultIO, login, logout } from './auth/session.js';
-import { loadConfig } from './config.js';
+import { loadConfig, type Config } from './config.js';
 import { StavError } from './errors.js';
 import { launch, runChild, which, type Deps } from './launch.js';
-import { askHere, terminal } from './prompt.js';
+import { askHere, rawKeys, terminal } from './prompt.js';
 import { terminalText } from './terminal-text.js';
 import { Stav } from './stav.js';
+import { setup } from './setup/setup.js';
 import { forgetAppKeys, openStore, readSettings, writeSetting } from './store/index.js';
 import { updateNotice } from './update-check.js';
 import { VERSION } from './version.js';
@@ -37,12 +41,19 @@ Usage:
   stav workspace [<slug>]     Show your workspaces, or choose one
   stav apps                   The apps this CLI can launch, and their names
   stav launch <app> [options] [-- <app arguments>]
+  stav setup [--agent <id>]   Install the Stav plugin into the agents on this computer
 
 Launch options:
   --model <id>       The model, e.g. zai-org/glm-5-2 (default: the app's Stav default)
   --workspace <slug> The workspace to use for this run
   --yes              Do not ask before making the key
   --verbose          Show the key's access, every setting and the app's warnings
+
+Setup options:
+  --agent <id>       Only this agent, e.g. codex
+
+stav launch changes no agent setting. stav setup runs your agents' own
+install commands, after a yes per agent.
 
 Environment:
   STAV_API_KEY       Use this key; no sign-in and no key is made
@@ -77,6 +88,7 @@ async function main(argv: string[]): Promise<number> {
       workspace: { type: 'string' },
       yes: { type: 'boolean', short: 'y' },
       verbose: { type: 'boolean' },
+      agent: { type: 'string' },
       'forget-keys': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' },
@@ -95,24 +107,26 @@ async function main(argv: string[]): Promise<number> {
   const cfg = loadConfig();
   const fetchFn = fetch;
   if (command === 'agent') {
-    // Before the store is opened: pair and watch refuse first.
-    return agentCommand([...rest, ...appArgs], {
-      cfg, fetchFn, openStore, env: process.env, times: TIMES,
-      isTerminal: Boolean(process.stdin.isTTY && process.stdout.isTTY),
-      token: (s) => accessToken(fetchFn, cfg, s),
-      workspace: async (s) => {
-        const stored = (await readSettings()).workspace;
-        if (!values.workspace) return stored;
-        const t = await accessToken(fetchFn, cfg, s);
-        return t ? (await chooseWorkspace(await new Stav(cfg, fetchFn).workspaces(t), values.workspace, stored, terminal)).id : stored;
-      },
-      ask: askHere,
-      openBrowser: defaultIO.open,
-      write: (text) => new Promise((resolve, reject) => process.stdout.write(text, (e) => (e ? reject(e) : resolve()))),
-      columns: () => process.stdout.columns || 80,
-      onInterrupt: (fn) => {
-        process.on('SIGINT', fn);
-        return () => process.off('SIGINT', fn);
+    // While a view can draw the screen, everything that goes to the terminal
+    // is checked: stdout (the screen, the steps, the question's readline,
+    // which writes to process.stdout) and stderr. Taken off again before the
+    // error, if any, is printed.
+    const removeGuards = rest[0] === 'watch' ? [installGuard(process.stdout), installGuard(process.stderr)] : [];
+    try {
+      return await agent(rest, appArgs, cfg, fetchFn, values.workspace);
+    } finally {
+      for (const remove of removeGuards.reverse()) remove();
+    }
+  }
+  if (command === 'setup') {
+    // Before the update check and the store: stav setup writes no file (R-18).
+    return setup({ agent: values.agent }, {
+      prompter: terminal, env: process.env, home: os.homedir(), which: (p) => which(p), spawn: runChild, say: out, platform: process.platform,
+      onSignal: (fn) => {
+        for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, fn);
+        return () => {
+          for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.off(s, fn);
+        };
       },
     });
   }
@@ -234,6 +248,40 @@ async function main(argv: string[]): Promise<number> {
       out(HELP);
       return 1;
   }
+}
+
+/** `stav agent …`. Before the store is opened: pair and watch refuse first. */
+function agent(rest: string[], appArgs: string[], cfg: Config, fetchFn: typeof fetch, workspace: string | undefined): Promise<number> {
+  return agentCommand([...rest, ...appArgs], {
+    cfg, fetchFn, openStore, env: process.env, times: TIMES,
+    isTerminal: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    token: (s) => accessToken(fetchFn, cfg, s),
+    workspace: async (s) => {
+      const stored = (await readSettings()).workspace;
+      if (!workspace) return stored;
+      const t = await accessToken(fetchFn, cfg, s);
+      return t ? (await chooseWorkspace(await new Stav(cfg, fetchFn).workspaces(t), workspace, stored, terminal)).id : stored;
+    },
+    ask: askHere,
+    openBrowser: defaultIO.open,
+    write: (text) => new Promise((resolve, reject) => process.stdout.write(text, (e) => (e ? reject(e) : resolve()))),
+    columns: () => process.stdout.columns || 80,
+    rows: () => process.stdout.rows || 24,
+    onResize: (fn) => {
+      process.stdout.on('resize', fn);
+      return () => process.stdout.off('resize', fn);
+    },
+    keys: (fn) => rawKeys(process.stdin, fn),
+    // SIGTERM too: without a handler it would end the program in the screen view, with raw mode on.
+    onInterrupt: (fn) => {
+      process.on('SIGINT', fn);
+      process.on('SIGTERM', fn);
+      return () => {
+        process.off('SIGINT', fn);
+        process.off('SIGTERM', fn);
+      };
+    },
+  });
 }
 
 main(process.argv.slice(2)).then(

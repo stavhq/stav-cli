@@ -1359,3 +1359,10 @@ test('kimi-code: not installed offers the npm package', async () => {
   const t = deps(standardRoutes(KIMI_APP({})), { which: () => null, prompter: prompter([], false) });
   await assert.rejects(launch({ app: 'kimi', appArgs: [] }, t.d), /npm install -g @moonshot-ai\/kimi-code/);
 });
+
+test('one-prompt R-19: no stav setup hint after DeepSeek Harness, which stav setup does not know', async () => {
+  const t = deps(standardRoutes(DSH_APP({ default_model: 'zai-org/glm-5-2' })));
+  await launch({ app: 'dsh', appArgs: ['run the tests'] }, t.d);
+  assert.ok(t.spawned.length === 1);
+  assert.ok(!t.logs.some((l) => /stav setup/.test(l)));
+});

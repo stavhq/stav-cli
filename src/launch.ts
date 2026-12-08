@@ -23,6 +23,7 @@ import { updateCommand } from './update-check.js';
 import { compareVersions } from './version-compare.js';
 import { VERSION } from './version.js';
 import { chooseWorkspace } from './workspace.js';
+import { knownAgents } from './setup/setup.js';
 
 export interface LaunchOptions {
   app: string;
@@ -364,7 +365,11 @@ export async function launch(opts: LaunchOptions, d: Deps): Promise<number> {
   for (const k of run.unset) delete env[k];
   Object.assign(env, run.env);
   // An argv array and no shell: nothing in a value is ever run as a command.
-  return d.spawn(plan.programPath, [...run.args, ...opts.appArgs], { stdio: 'inherit', env, shell: false });
+  const code = await d.spawn(plan.programPath, [...run.args, ...opts.appArgs], { stdio: 'inherit', env, shell: false });
+  // The other job (one-prompt setup R-19): the plugin lets this agent manage the workspace.
+  // Only for an agent `stav setup` knows (not DeepSeek Harness, unlisted).
+  if (knownAgents().some(([id]) => plan.adapter.apps.includes(id))) d.log('Manage your workspace from this agent: stav setup');
+  return code;
 }
 
 /**

@@ -28,6 +28,7 @@ is not ours.
 | `stav workspace [<slug>]` | Show your workspaces, or choose one |
 | `stav apps` | The apps this CLI can launch, and the names you can type for each |
 | `stav launch <app> [--model <id>] [--workspace <slug>] [--yes] [--verbose] [-- <app arguments>]` | Start an app on Stav |
+| `stav setup [--agent <id>]` | Install the Stav plugin (the Stav skills and the MCP server) into the coding agents on this computer |
 
 It launches **Claude Code** (`claude`), **Codex** (`codex`),
 **DeepSeek Harness** (`dsh`), **Kilo Code** (`kilo`), the
@@ -43,6 +44,34 @@ nothing and prints the command instead.
 `--model auto:eu`, `--model auto:eea`, or the lowest sovereignty level that
 may serve, `--model auto:L3`. If nothing inside the rule can serve, the
 request is refused and nothing is sent.
+
+## What `stav setup` does
+
+`stav setup` finds the coding agents on your `PATH` (Claude Code, Codex, the
+GitHub Copilot CLI, OpenClaw, Oh My Pi, pi, Hermes Agent, Kimi Code, Cline,
+Kilo Code and the Cursor CLI) and shows, for each, the exact commands it
+would run. It runs them only after you say yes for that agent, and only in a
+terminal; `--yes` does not skip that question.
+
+- For an agent with a plugin (Claude Code, Codex, the GitHub Copilot CLI,
+  OpenClaw, Oh My Pi, pi) it runs only that agent's own commands: its
+  plugin install, its MCP server add where it needs one, and its MCP sign-in
+  where the agent has a shell command for it. They fetch the Stav plugin
+  from github.com/stavhq/customer-skills. Each runs in your home folder,
+  with no shell and no `STAV_*` variable.
+- It writes no file itself and sends nothing to Stav.
+- It never runs `npx`, and never passes `--force` or a flag that answers an
+  agent's own question for you: the agent asks you itself.
+- For an agent with no plugin format (Hermes Agent, Cline, Kilo Code, the
+  Cursor CLI) it runs nothing and prints every step for you: the MCP server
+  add (or, for the Cursor CLI, the entry to add to `~/.cursor/mcp.json`),
+  the skills command and the sign-in.
+- It also prints the steps that work only inside an agent's session (for
+  example `/mcp` in Claude Code, or the whole install in Kimi Code).
+
+`stav launch` sends an agent's model traffic through Stav and changes no
+agent setting; `stav setup` lets the agent manage your Stav workspace. Each
+one ends with a line on the other.
 
 ## What `stav launch` does
 
@@ -172,7 +201,7 @@ and does not sign you in.
 
 ## Platforms
 
-macOS and Linux. Windows is not supported yet: use WSL.
+macOS and Linux. Windows is not supported yet, for `stav launch` and `stav setup`: use WSL.
 
 ## Privacy
 
@@ -183,7 +212,9 @@ newest version number, so it can tell you when there is an update. That
 request holds no key, no account and nothing about your use; like any
 request, it shows npm your IP address. Set `STAV_NO_UPDATE_CHECK=1` to turn it
 off. It is also off in CI, when the output is not a terminal, and for
-`stav agent`. (If you say yes to installing an app, npm installs it.)
+`stav agent` and `stav setup`. (If you say yes to installing an app, npm installs it.)
+`stav setup` starts your agents' own installers, which fetch the Stav plugin
+from github.com/stavhq/customer-skills.
 
 ## Source and releases
 

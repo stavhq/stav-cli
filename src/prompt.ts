@@ -140,3 +140,35 @@ export function askHere(
     if (muted || !answered) io.output.write('\n');
   });
 }
+
+/** What `rawKeys` needs of stdin. */
+export interface KeyInput {
+  isTTY?: boolean;
+  setRawMode?(mode: boolean): unknown;
+  on(event: 'data', fn: (chunk: Buffer | string) => void): unknown;
+  off(event: 'data', fn: (chunk: Buffer | string) => void): unknown;
+  resume(): unknown;
+  pause(): unknown;
+}
+
+/**
+ * The keys as they are typed, in raw mode, until the returned function is
+ * called. Raw mode sends no signal for Ctrl-C or Ctrl-Z: they come as keys
+ * ("\u0003", "\u001a"), and whoever reads them decides. Stopping gives the
+ * input back whole: no listener of ours, raw mode off, paused, so a question
+ * (askHere) can take it, and `rawKeys` can take it again after.
+ */
+export function rawKeys(input: KeyInput, fn: (key: string) => void): () => void {
+  const data = (chunk: Buffer | string) => fn(typeof chunk === 'string' ? chunk : chunk.toString('latin1'));
+  if (input.isTTY) input.setRawMode?.(true);
+  input.on('data', data);
+  input.resume();
+  let stopped = false;
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    input.off('data', data);
+    if (input.isTTY) input.setRawMode?.(false);
+    input.pause();
+  };
+}

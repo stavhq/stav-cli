@@ -1,6 +1,6 @@
 {
   "name": "@stav-ai/cli",
-  "version": "0.1.12",
+  "version": "0.2.0",
   "description": "Run your coding agent on Stav: sign in, get a key for the app, and start it pointed at the Stav gateway.",
   "type": "module",
   "bin": {

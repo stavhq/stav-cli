@@ -10,12 +10,14 @@ import { fileURLToPath } from 'node:url';
 import { StavError } from '../errors.js';
 import { keyPair } from '../noise.js';
 import { FileStore, MemoryStore } from '../store/index.js';
-import { CFG, fakeFetch } from '../testing/fakes.js';
+import { AGENT_TERMINAL, CFG, fakeFetch } from '../testing/fakes.js';
 import { FakeRelay, type FakeView, type ServerSocket } from '../testing/fake-relay.js';
 import { agentCommand, type AgentDeps } from './index.js';
 import { Pairings, type Pairing } from './pairings.js';
+import { findUnsafe, makeGuard } from './output-guard.js';
 import { passkeyPage } from './passkey.js';
 import { watchUrl } from './relay.js';
+import { fixedRow } from './screen-render.js';
 import { MARK, StepPrinter } from './steps.js';
 import { challenge, fingerprint } from './wire.js';
 
@@ -116,6 +118,7 @@ function setup(t: TestContext, relay: FakeRelay | null, over: Partial<AgentDeps>
       if (number) page.number = number[1] + number[2];
     },
     columns: () => 100,
+    ...AGENT_TERMINAL,
     onInterrupt: (fn) => {
       interrupt = fn;
       return () => undefined;
@@ -986,6 +989,275 @@ test('question: a frame of a wrong shape, and more held steps than a connector s
   }
   const open = await asking(t, async () => undefined, { open: { question: 'x' } });
   await assert.rejects(open.run, /not from the paired connector/);
+});
+
+// ---- the screen view (P4c-3) ----
+
+const ESC = '\u001b';
+const ENTER_SCREEN = `${ESC}[?1049h`;
+const LEAVE_SCREEN = `${ESC}[0m${ESC}[?25h${ESC}[?1049l`;
+/** What the CLI may send on a channel, ever (AC-9b clause 2). */
+const SENT_KINDS = new Set(['read', 'resume', 'answer', 'passkey', 'screen_on', 'screen_off', 'screen_read']);
+const size = (frame: unknown) => Buffer.byteLength(JSON.stringify(frame));
+
+/** The terminal of a test: its rows, its resize listeners, and the keys a person types. */
+class Term {
+  rows = 10;
+  keyFn: ((k: string) => void) | null = null;
+  starts = 0;
+  stops = 0;
+  resizes = new Set<() => void>();
+  deps: Partial<AgentDeps> = {
+    rows: () => this.rows,
+    onResize: (fn) => {
+      this.resizes.add(fn);
+      return () => this.resizes.delete(fn);
+    },
+    keys: (fn) => {
+      this.starts++;
+      this.keyFn = fn;
+      return () => {
+        this.stops++;
+        this.keyFn = null;
+      };
+    },
+  };
+
+  async press(...keys: string[]) {
+    await until(() => this.keyFn);
+    for (const k of keys) this.keyFn!(k);
+  }
+}
+
+/**
+ * A view whose connector may show a screen. `serve` gets each connection
+ * after `open` (for n > 1, after the resume) and everything the CLI sends on
+ * it, as it comes.
+ */
+async function screened(t: TestContext, serve: (v: FakeView, got: Record<string, unknown>[], n: number) => Promise<void>, over: Partial<AgentDeps> = {}, open: Record<string, unknown> = {}) {
+  let n = 0;
+  const all: Record<string, unknown>[] = [];
+  /** What the CLI sent on each channel after `open`. */
+  const chans: Record<string, unknown>[][] = [];
+  const relay = await FakeRelay.start(async (ws, r) => {
+    const mine = ++n;
+    let v: FakeView;
+    if (mine === 1) {
+      v = await opened(r, ws, open);
+    } else {
+      v = (await r.answer(ws, { kind: 'watch', names: WATCH_NAMES, viewerKey: own.public }))!;
+      v.send({ t: 'number', number: '111111' });
+      const resume = (await v.next())!;
+      all.push(resume);
+      v.send({ t: 'open', resume: secret(mine), ends_at: soon(), can_answer: false, ...open });
+    }
+    const got: Record<string, unknown>[] = [];
+    chans[mine - 1] = got;
+    void (async () => {
+      for (let f = await v.next(); f; f = await v.next()) {
+        got.push(f);
+        all.push(f);
+      }
+    })();
+    await serve(v, got, mine);
+  });
+  const term = new Term();
+  const s = setup(t, relay, { ...term.deps, times: { answer: 3000, page: 5000, silent: 10_000, resume: 3000, firstRetry: 5, lastRetry: 20, screen: 60_000 }, ...over });
+  await paired(s, relay);
+  return { s, term, relay, all, chans, run: agentCommand(['watch'], s.d) };
+}
+
+const kinds = (got: Record<string, unknown>[]) => got.map((f) => f.t);
+const screenFrame = (over: Record<string, unknown>) => ({ t: 'screen', ...over });
+
+test('screen: Tab shows the screen, drawn only as cells, and the rest of the session stays clean', async (t) => {
+  const hostile = [
+    `${ESC}]52;c;U0VDUkVU${'\u0007'}`, // OSC 52: write the clipboard
+    `${ESC}]8;;https://evil.test${ESC}\\`, // OSC 8: a link
+    `${ESC}]0;title${'\u0007'}`, // the window title
+    '\u009b2J', // C1 CSI
+    '‮', // a bidi override
+    '⁦', // an isolate
+    '\u0085', // NEL
+  ];
+  const snap = screenFrame({
+    snap: true, cols: 20, rows: 5,
+    runs: [
+      { y: 0, x: 0, w: 1, fg: 1, b: true, t: ['$', ' ', 'l', 's'] },
+      { y: 1, x: 0, w: 2, t: ['👩‍💻'] },
+      { y: 1, x: 2, w: 1, t: ['§', 'a'] },
+      { y: 2, x: 0, w: 1, t: hostile },
+      { y: 3, x: 0, w: 2, t: ['日', '本'] },
+    ],
+    cur: { x: 4, y: 0, v: true },
+  });
+  const { s, term, all, relay, run } = await screened(t, async (v, got) => {
+    await until(() => kinds(got).includes('screen_on'));
+    v.send(snap);
+    await until(() => s.screen.text.includes('日'));
+    v.send(step(1, 'text', { text: 'while the screen was shown' }));
+    await until(() => kinds(got).includes('screen_off'));
+    await until(() => kinds(got).filter((k) => k === 'screen_on').length === 2);
+    v.send(snap);
+  });
+  await term.press('\t');
+  await until(() => s.screen.text.includes('日'));
+  // Moves, page keys, Ctrl-Z, a key with an OSC in it, and noise: none goes anywhere.
+  const noise = 'zx\u0000\u0007\u009bÿ1234567890{}[];';
+  await term.press(`${ESC}[B`, `${ESC}[C${ESC}[A`, `${ESC}OD`, `${ESC}[6~`, `${ESC}[5~`, '\u001a', `${ESC}]52;c;S0VZUw==${'\u0007'}`, noise, `${ESC}[1;5C`);
+  await until(() => kinds(all).includes('screen_read'));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(!s.screen.text.includes('while the screen'), 'not drawn over the screen view');
+  await term.press('q');
+  await until(() => s.screen.text.includes('while the screen'));
+  assert.ok(s.screen.text.indexOf('while the screen') > s.screen.text.indexOf(LEAVE_SCREEN), 'a step that came meanwhile is shown when the step view is back');
+  const mark = s.screen.text.length;
+  await term.press('\t');
+  await until(() => s.screen.text.slice(mark).includes('日'));
+  await term.press('\u0003');
+  assert.equal(await run, 0);
+  assert.deepEqual(relay.errors, []);
+
+  const text = s.screen.text;
+  assert.equal(makeGuard().filter(text), text, 'the output check has nothing to take out');
+  // Clause 2: only these kinds were ever sent.
+  assert.deepEqual([...new Set(kinds(all))].filter((k) => !SENT_KINDS.has(String(k))), []);
+  assert.deepEqual(kinds(all).filter((k) => k !== 'passkey' && k !== 'screen_read'), ['screen_on', 'screen_off', 'screen_on']);
+  // Clause 4: every escape of the whole session is on the list; no C1, no bidi, no lone CR.
+  assert.deepEqual(findUnsafe(text), []);
+  assert.ok(!text.includes(`${ESC}]`) && !/[\u0080-\u009f‪-‮⁦-⁩]/.test(text));
+  assert.ok(!text.includes('U0VDUkVU') && !text.includes('evil.test') && !text.includes('title'), 'a cell with a control in it is drawn as spaces');
+  assert.ok(!text.includes('S0VZUw') && !text.includes('1234567890'), 'nothing typed is written back');
+  // The fixed row, the same each time.
+  const fixed = [...text.matchAll(/\u001b\[1;1H\u001b\[2K([^\u001b]*)/g)].map((m) => m[1]).filter((row) => row !== '');
+  assert.ok(fixed.length >= 2);
+  assert.deepEqual([...new Set(fixed)], [fixedRow('Prod DB', 100)]);
+  assert.ok(fixed[0].startsWith('Screen of Prod DB — view only. Answer questions in the step view.'));
+  // Clause 1: a CUP after the ZWJ cell and after an ambiguous-width one, so the row never shifts.
+  assert.ok(text.includes(`👩‍💻${ESC}[3;3H§${ESC}[3;4Ha`), JSON.stringify(text.slice(text.indexOf('👩'), text.indexOf('👩') + 40)));
+  assert.ok(text.includes(`${ESC}[0m${ESC}[1m${ESC}[31m$ ls`));
+  // The cursor, where the harness has it.
+  assert.ok(text.includes(`${ESC}[0m${ESC}[2;5H${ESC}[?25h`));
+  // The terminal is given back: the screen left once for each time it was entered, the keys stopped.
+  assert.equal(text.split(ENTER_SCREEN).length, text.split(LEAVE_SCREEN).length);
+  assert.ok(text.endsWith('Stopped watching.\n'));
+  assert.ok(text.lastIndexOf(LEAVE_SCREEN) < text.indexOf('Stopped watching.'));
+  assert.equal(term.keyFn, null);
+  assert.equal(term.resizes.size, 0);
+  assert.ok(text.includes('Press Ctrl-C to stop, or Tab to switch to the agent\'s screen.'));
+});
+
+test('screen: screen_read counts every screen byte since open, mid-batch at 32 KiB, never more than came, and again from 0 after a resume', async (t) => {
+  const frames = [0, 1, 2, 3].map((f) => screenFrame({
+    ...(f === 0 ? { snap: true, cols: 1000, rows: 500 } : {}),
+    runs: Array.from({ length: 70 }, (_, i) => ({ y: f * 70 + i, x: 0, w: 1, t: Array.from({ length: 64 }, () => 'x') })),
+    ...(f === 3 ? { cur: { x: 0, y: 0, v: false } } : {}),
+  }));
+  const sizes = frames.map(size);
+  const none = { t: 'screen_none' };
+  const acks = (got: Record<string, unknown>[]) => got.filter((g) => g.t === 'screen_read').map((g) => g.n as number);
+  const { s, term, chans, relay, run } = await screened(t, async (v, got, n) => {
+    await until(() => kinds(got).includes('screen_on'));
+    if (n === 1) {
+      let total = 0;
+      for (const f of frames) {
+        total += size(f);
+        v.send(f);
+        // One at a time, so what is counted can be held against what came.
+        await new Promise((r) => setTimeout(r, 20));
+        for (const a of acks(got)) assert.ok(a <= total, `${a} > ${total}`);
+      }
+      await until(() => acks(got).length === 2);
+      v.ws.cut();
+      return;
+    }
+    v.send(none);
+    await until(() => acks(got).length === 1);
+    await until(() => s.screen.text.includes('No harness screen'));
+    v.send({ t: 'bye', code: 'time' });
+  });
+  await term.press('\t');
+  assert.equal(await run, 0);
+  assert.deepEqual(relay.errors, []);
+  const first = sizes[0] + sizes[1];
+  const total = sizes.reduce((a, b) => a + b, 0);
+  assert.ok(sizes[0] < 32768 && first >= 32768 && sizes[2] < 32768, `sizes ${sizes.join(',')}`);
+  assert.deepEqual(acks(chans[0]), [first, total], 'mid-batch once 32 KiB were not counted, then at the end of the batch');
+  assert.deepEqual(kinds(chans[1]), ['screen_on', 'screen_read'], 'the screen is asked for again on the new channel');
+  assert.deepEqual(acks(chans[1]), [size(none)], 'counted from 0 again');
+  assert.ok(s.screen.text.includes('xxxxxxxx'));
+  assert.ok(s.screen.text.includes('Connecting again'), 'said in the step view, once it is back');
+  assert.deepEqual(findUnsafe(s.screen.text), []);
+});
+
+test('screen: an older connector that never answers is said; a later snapshot still draws; a question brings the step view back at once', async (t) => {
+  const person = new Person();
+  const { s, term, chans, relay, run } = await screened(t, async (v, got) => {
+    await until(() => kinds(got).includes('screen_on'));
+    await until(() => s.screen.text.includes('This agent has no screen.'));
+    v.send(screenFrame({ snap: true, cols: 10, rows: 2, runs: [{ y: 0, x: 0, w: 1, t: ['o', 'k', '!'] }], cur: { x: 0, y: 1, v: false } }));
+    await until(() => s.screen.text.includes('ok!'));
+    v.send(step(1, 'text', { text: 'before the question' }));
+    v.send(ask());
+    await until(() => got.some((g) => g.t === 'answer'));
+    v.send({ t: 'ask_over', id: Q, state: 'answered', you: true });
+    await until(() => s.screen.text.includes('Your answer was taken.'));
+    v.send({ t: 'bye', code: 'time' });
+  }, { ask: person.ask, times: { answer: 3000, page: 5000, silent: 10_000, resume: 3000, firstRetry: 5, lastRetry: 20, screen: 40 } }, { can_answer: true });
+  await term.press('\t');
+  const prompt = await person.prompt(1);
+  assert.equal(term.keyFn, null, 'the keys are given back to the prompt');
+  const text = s.screen.text;
+  const left = text.lastIndexOf(LEAVE_SCREEN);
+  assert.ok(left > text.lastIndexOf(ENTER_SCREEN) && left < text.indexOf('● The agent has a question'), 'the step view is back before the question');
+  assert.ok(text.indexOf('before the question') > left);
+  await until(() => kinds(chans[0]).includes('screen_off'));
+  prompt.type('1');
+  await until(() => term.keyFn);
+  assert.equal(await run, 0);
+  assert.deepEqual(relay.errors, []);
+  assert.ok(term.starts >= 2 && term.stops === term.starts);
+  assert.deepEqual(kinds(chans[0]).filter((k) => k !== 'screen_read'), ['screen_on', 'screen_off', 'answer']);
+  assert.deepEqual(findUnsafe(s.screen.text), []);
+});
+
+test('screen: the terminal is given back when the view ends with an error, in the screen view', async (t) => {
+  const { s, term, relay, run } = await screened(t, async (v, got) => {
+    await until(() => kinds(got).includes('screen_on'));
+    v.send(screenFrame({ snap: true, cols: 10, rows: 2, runs: [], cur: { x: 0, y: 0, v: true } }));
+    await until(() => s.screen.text.includes(`${ESC}[2;1H${ESC}[?25h`));
+    v.send(step(1, 'text', { text: 'kept' }));
+    // Cells past the grid: not from a connector that keeps the contract.
+    v.send(screenFrame({ runs: [{ y: 5, x: 0, w: 1, t: ['x'] }], cur: { x: 0, y: 0, v: true } }));
+  });
+  await term.press('\t');
+  await assert.rejects(run, /not from the paired connector/);
+  assert.deepEqual(relay.errors, []);
+  const text = s.screen.text;
+  assert.ok(text.lastIndexOf(LEAVE_SCREEN) > text.lastIndexOf(ENTER_SCREEN));
+  assert.ok(text.indexOf('│ kept') > text.lastIndexOf(LEAVE_SCREEN), 'what the step view kept is shown after');
+  assert.equal(term.keyFn, null);
+  assert.equal(term.resizes.size, 0);
+  assert.deepEqual(findUnsafe(text), []);
+});
+
+test('screen: a resize draws again at the new size', async (t) => {
+  const { s, term, relay, run } = await screened(t, async (v, got) => {
+    await until(() => kinds(got).includes('screen_on'));
+    v.send(screenFrame({ snap: true, cols: 30, rows: 20, runs: [{ y: 0, x: 0, w: 1, t: ['t', 'o', 'p'] }, { y: 19, x: 0, w: 1, t: ['e', 'n', 'd'] }], cur: { x: 0, y: 0, v: false } }));
+    await until(() => s.screen.text.includes('top'));
+    term.rows = 30;
+    for (const fn of term.resizes) fn();
+    await until(() => s.screen.text.includes('end'));
+    v.send({ t: 'bye', code: 'time' });
+  });
+  await term.press('\t');
+  assert.equal(await run, 0);
+  assert.deepEqual(relay.errors, []);
+  const first = s.screen.text.indexOf('top');
+  assert.ok(first < s.screen.text.indexOf('end'), 'cropped to 10 rows first');
+  // At 30 rows, row 19 of the grid is terminal row 21.
+  assert.ok(s.screen.text.includes(`${ESC}[21;1H${ESC}[0mend`));
 });
 
 test('list and the choice of an agent: those that wait for you come first, in our own words', async (t) => {

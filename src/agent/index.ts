@@ -19,6 +19,7 @@ import { Pairings, type Pairing } from './pairings.js';
 import { passkeyPage, type PasskeyAnswer } from './passkey.js';
 import { questionOf, Questions } from './questions.js';
 import { Channel, ChannelEnd, watchUrl, type Frame } from './relay.js';
+import { ScreenView } from './screen-view.js';
 import { clock, StepPrinter, word } from './steps.js';
 import { challenge, decode, fingerprint, pskOf, readCode, readFingerprint } from './wire.js';
 
@@ -44,6 +45,8 @@ export const TIMES = {
   firstRetry: 1_000,
   /** At most 60 tickets an hour: a whole break of 10 minutes uses about 20. */
   lastRetry: 30_000,
+  /** A connector that does not answer `screen_on` in this time has no screen (0.3.0). */
+  screen: 5_000,
 };
 
 export interface AgentDeps {
@@ -61,9 +64,20 @@ export interface AgentDeps {
   /** Writes to stdout as it is; resolves when it is out. */
   write(text: string): Promise<void>;
   columns(): number;
-  /** Calls `fn` on Ctrl-C; returns the way to stop that. */
+  /** The terminal's rows, for the screen view. */
+  rows(): number;
+  /** Calls `fn` when the terminal's size changed; returns the way to stop that. */
+  onResize(fn: () => void): () => void;
+  /**
+   * The keys as they are typed, in raw mode, until the returned function is
+   * called; that gives the terminal's input back whole (raw mode off). Ctrl-C
+   * comes as "\u0003": raw mode sends no signal for it.
+   */
+  keys(fn: (key: string) => void): () => void;
+  /** Calls `fn` on Ctrl-C (and on SIGTERM); returns the way to stop that. */
   onInterrupt(fn: () => void): () => void;
-  times: typeof TIMES;
+  /** `screen` may be left out: then 5 s. */
+  times: Omit<typeof TIMES, 'screen'> & { screen?: number };
 }
 
 interface Agent {
@@ -208,6 +222,7 @@ class Run {
   /** The person pressed Ctrl-C. */
   private over = false;
   private questions: Questions | null = null;
+  private screen: ScreenView | null = null;
 
   constructor(private readonly d: AgentDeps, private readonly store: Store, private readonly pairings: Pairings, private readonly relay: string) {}
 
@@ -389,13 +404,20 @@ class Run {
   async watch(typed: string | undefined): Promise<number> {
     let channel: Channel | null = null;
     const printer = new StepPrinter(this.d.columns);
+    let stop!: () => void;
+    let interrupt!: () => void;
+    const interrupted = new Promise<'interrupted'>((resolve) => {
+      interrupt = () => resolve('interrupted');
+      stop = this.d.onInterrupt(interrupt);
+    });
+    const screen = new ScreenView({
+      write: this.d.write, columns: this.d.columns, rows: this.d.rows, onResize: this.d.onResize, keys: this.d.keys,
+      interrupt, closeLine: () => printer.close(), noScreenMs: this.d.times.screen ?? 5_000,
+    });
+    this.screen = screen;
     const view = this.view(typed, printer, (ch) => {
       channel = ch;
       if (this.over) ch.close();
-    });
-    let stop!: () => void;
-    const interrupted = new Promise<'interrupted'>((resolve) => {
-      stop = this.d.onInterrupt(() => resolve('interrupted'));
     });
     try {
       const code = await Promise.race([view, interrupted]);
@@ -403,13 +425,39 @@ class Run {
       this.over = true;
       const answer = this.questions?.abort();
       view.catch(() => undefined);
+      // The normal screen back first, or the last line would go to the screen view.
+      await screen.stop();
       await this.d.write(`${printer.close()}${answer ? `${answer} ` : ''}Stopped watching.\n`);
       return 0;
     } finally {
       stop();
+      // On every way out: raw mode off, the keys and the screen given back, what the step view kept shown.
+      await screen.stop();
       (channel as Channel | null)?.close();
     }
   }
+
+  /** Text for the step view; kept while the screen view is on top. */
+  private out(text: string): Promise<void> {
+    return this.screen ? this.screen.out(text) : this.d.write(text);
+  }
+
+  /**
+   * The person's prompt. A question always brings the step view back, and
+   * the terminal's input is given back whole to the prompt while it is open.
+   */
+  private readonly askHere: AgentDeps['ask'] = async (question, o) => {
+    const screen = this.screen;
+    if (!screen) return this.d.ask(question, o);
+    // Keys first: a Tab between the two would bring the screen back over the prompt.
+    screen.pauseKeys();
+    try {
+      await screen.toSteps();
+      return await this.d.ask(question, o);
+    } finally {
+      screen.resumeKeys();
+    }
+  };
 
   private async choose(typed: string | undefined): Promise<{ agent: Agent; pairing: Pairing } | null> {
     const all = await this.watchable();
@@ -457,7 +505,7 @@ class Run {
     const { name } = agent;
     const p = chosen.pairing.device_id ? (chosen.pairing as Pairing & { device_id: string }) : await this.tellStav(chosen.pairing);
 
-    const ours = (line: string) => this.d.write(`${printer.close()}${terminalText(line)}\n`);
+    const ours = (line: string) => this.out(`${printer.close()}${terminalText(line)}\n`);
     let ch: Channel;
     let view: View;
     try {
@@ -472,10 +520,14 @@ class Run {
       const state = online === undefined ? '' : ` Stav last showed the agent as ${online ? 'online' : 'offline'}.`;
       throw new StavError(`No answer from ${name}.${state} Its Agent Connector may be off, or this computer is no longer paired there: then run stav agent forget ${p.agent_id} and pair it again.`, 'no_answer');
     }
-    await ours(`You are watching ${name}, until ${clock(view.endsAt)}. Press Ctrl-C to stop.`);
+    const screen = this.screen!;
+    screen.name = name;
+    screen.connected(ch);
+    await ours(`You are watching ${name}, until ${clock(view.endsAt)}. Press Ctrl-C to stop, or Tab to switch to the agent's screen.`);
     await ours('You see what the agent sent to its model and got back. Steps of calls that ran at the same time are mixed.');
+    screen.startKeys();
 
-    const questions = new Questions({ ask: this.d.ask, write: this.d.write, say: ours, mayNot: mayNot(p) }, printer);
+    const questions = new Questions({ ask: this.askHere, write: (text) => this.out(text), say: ours, mayNot: mayNot(p) }, printer);
     this.questions = questions;
     await questions.connected(ch, view.canAnswer, view.question);
     const shown: Shown = { view, printer, questions, held: [], heldBytes: 0, unread: 0 };
@@ -496,6 +548,8 @@ class Run {
         // Not into a line the person is typing.
         if (!questions.asking) await ours(`${endText(end)} Connecting again…`);
         ch = await this.resume(p, view, onChannel);
+        // The connector starts the screen again on the new channel.
+        screen.connected(ch);
         if (!questions.asking) await ours('Connected again.');
         // The connector sends them again: the resume named the last step that was shown.
         shown.held = [];
@@ -513,7 +567,7 @@ class Run {
     if (this.over) return;
     await s.questions.stop();
     await this.flush(ch, s);
-    await this.d.write(s.printer.close());
+    await this.out(s.printer.close());
   }
 
   /** Shows the number, gets the passkey, and waits for `open`. */
@@ -539,11 +593,17 @@ class Run {
     for (;;) {
       const { frame, size } = await ch.next(this.d.times.silent);
       if (frame.t === 'bye') return frame;
+      if (frame.t === 'screen' || frame.t === 'screen_none') {
+        await this.screen!.frame(frame, size);
+        continue;
+      }
       if (frame.t === 'step') {
         s.held.push({ frame, size });
         s.heldBytes += size;
         if (s.heldBytes > MAX_HELD) throw new ChannelEnd('bad_message');
       } else {
+        // A question is answered in the step view: it comes back at once.
+        if (frame.t === 'ask') await this.screen!.toSteps();
         await s.questions.frame(frame);
       }
       if (!s.questions.hold) await this.flush(ch, s);
@@ -556,8 +616,11 @@ class Run {
     s.held = [];
     s.heldBytes = 0;
     for (const { frame, size } of held) {
+      // In the screen view too: the steps go on to the printer and are called
+      // read, so the connector never holds them; what they print is kept by
+      // the screen view (bounded) and shown when the step view is back.
       const text = s.printer.step(frame);
-      if (text) await this.d.write(text);
+      if (text) await this.out(text);
       if (Number.isSafeInteger(frame.n) && (frame.n as number) > s.view.after) s.view.after = frame.n as number;
       // A frame has at most 60,000 bytes, so this tells the connector at least every 64 KiB.
       s.unread += size;

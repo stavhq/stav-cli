@@ -3,7 +3,7 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { askHere } from './prompt.js';
+import { askHere, rawKeys } from './prompt.js';
 
 function rig() {
   const input = new PassThrough();
@@ -86,4 +86,39 @@ test('the width of the terminal is known, also after it changes', async () => {
   assert.ok(r.shown().endsWith('\x1b[8G'), JSON.stringify(r.shown()));
   r.type('\r');
   assert.equal(await got, 'a'.repeat(59));
+});
+
+test('rawKeys: raw mode and the input only while it runs, given back whole for a question, and taken again after', async () => {
+  const modes: boolean[] = [];
+  const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: (on: boolean) => modes.push(on) });
+  const output = Object.assign(new PassThrough(), { columns: 40 });
+  output.resume();
+  const keys: string[] = [];
+  const own = () => input.listeners('data').length;
+  const before = own();
+
+  let stop = rawKeys(input, (k) => keys.push(k));
+  assert.deepEqual(modes, [true]);
+  input.write('\t\u0003\u001b[A');
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(keys, ['\t\u0003\u001b[A'], 'Ctrl-C is a key in raw mode, never a signal here');
+  stop();
+  stop();
+  assert.deepEqual(modes, [true, false]);
+  assert.equal(own(), before, 'no listener of ours is left');
+  assert.ok(input.isPaused());
+
+  // A question in between gets every key; rawKeys none of them.
+  const got = askHere('Answer: ', {}, { input, output });
+  input.write('yes\r');
+  assert.equal(await got, 'yes');
+  assert.deepEqual(keys, ['\t\u0003\u001b[A']);
+
+  stop = rawKeys(input, (k) => keys.push(k));
+  assert.equal(modes.at(-1), true);
+  input.write('q');
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(keys.at(-1), 'q');
+  stop();
+  assert.equal(modes.at(-1), false);
 });

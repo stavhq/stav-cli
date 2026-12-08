@@ -13,7 +13,15 @@
  * bidirectional marks, overrides and isolates, which can reorder what the
  * reader sees.
  */
-const UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+const UNSAFE_SET = '\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f\\u061c\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069';
+const UNSAFE = new RegExp(`[${UNSAFE_SET}]`, 'g');
+
+/**
+ * One character of the set above (line feed and tab are not in it). Not
+ * global, so `test()` keeps no state between calls. The screen view's cell
+ * rule and output check use it, so there is one copy of the set.
+ */
+export const UNSAFE_CHAR = new RegExp(`[${UNSAFE_SET}]`);
 
 export function terminalText(text: string): string {
   return text.replace(UNSAFE, ' ');
