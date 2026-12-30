@@ -46,6 +46,11 @@
       "apps": [
         "kimi-code"
       ]
+    },
+    "opencode": {
+      "apps": [
+        "opencode"
+      ]
     }
   }
 }

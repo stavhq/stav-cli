@@ -8,7 +8,8 @@
  * from the environment and the command line, DeepSeek Harness reads a
  * fixed overlay file shipped with the CLI (deepseek-harness.patch.yml) whose
  * values all come from the environment, Kilo Code takes its whole
- * provider from KILO_CONFIG_CONTENT, the GitHub Copilot CLI from its
+ * provider from KILO_CONFIG_CONTENT and OpenCode from
+ * OPENCODE_CONFIG_CONTENT, the GitHub Copilot CLI from its
  * COPILOT_PROVIDER_* variables, and pi from a fixed provider extension
  * shipped with the CLI (pi-stav-provider.js) whose values all come from the
  * environment, and Hermes Agent from a fixed overlay folder shipped with the
@@ -1000,7 +1001,160 @@ const kimiCode: Adapter = {
   },
 };
 
-export const ADAPTERS: readonly Adapter[] = [claudeCode, codex, deepseekHarness, kiloCode, githubCopilot, pi, ohMyPi, hermesAgent, kimiCode];
+/** The provider id the opencode adapter gives Stav; one only the CLI uses, so a "stav" block a person made from the guide never merges into it. */
+export const OPENCODE_PROVIDER = 'stav-cli';
+
+/**
+ * The most output tokens given per call (limit.output; see outputCap).
+ * OpenCode sends it as max_completion_tokens on every turn, and Stav only
+ * uses endpoints that allow that many: 65,536 left out European endpoints
+ * capped at 64,000 in the app test. 32,000 is OpenCode's own default.
+ */
+export const OPENCODE_MAX_OUTPUT = 32_000;
+
+/** The context window given for auto, a Router, or a model Stav knows no window for. OpenCode compacts by it. */
+export const OPENCODE_DEFAULT_CONTEXT = 128_000;
+
+const openCode: Adapter = {
+  name: 'opencode',
+  apps: ['opencode'],
+  displayName: 'OpenCode',
+  program: 'opencode',
+  scopes: ['inference:chat'],
+  wantsContextWindow: namedModel,
+  wantsModelList: true,
+  plan(ctx) {
+    const { gatewayUrl, key, model, contextWindow } = ctx;
+    // OpenCode 2 reads OPENCODE_CONFIG_CONTENT after the global and the
+    // project config files (checked with 2.7.0), so the whole provider is
+    // given in the environment and no file is written. The key itself is only
+    // in STAV_OPENCODE_API_KEY, a name no other tool uses.
+    //
+    // --standalone: OpenCode otherwise talks to one background server per
+    // user, which keeps the environment it was started with and would see
+    // neither the key nor this config.
+    //
+    // The config files merge deep, so the package and the address are set on
+    // the provider and on each model: a "stav-cli" block in the person's own
+    // config cannot send the key to another address. The policies make Stav
+    // the only provider. Unlike settings, policies in the person's own files
+    // win over these ones, so conflicts() below stops the launch when a file
+    // has a rule about providers.
+    const base = `${gatewayUrl}/v1`;
+    const id = model ?? 'auto';
+    const ref = `${OPENCODE_PROVIDER}/${id}`;
+    const pkg = '@opencode/ai/providers/openai-compatible';
+    const entry = (m: ChatModel) => ({
+      name: m.id,
+      package: pkg,
+      settings: { baseURL: base },
+      // A Router finds a model that reads images; a named model may not, and
+      // Stav then refuses every later turn of the chat too.
+      capabilities: { tools: true, input: isRouted(m.id) ? ['text', 'image'] : ['text'], output: ['text'] },
+      limit: { context: m.contextWindow ?? OPENCODE_DEFAULT_CONTEXT, output: outputCap(OPENCODE_MAX_OUTPUT, m.contextWindow ?? OPENCODE_DEFAULT_CONTEXT) },
+    });
+    const picker = pickerModels(ctx, OPENCODE_DEFAULT_CONTEXT, (m) => JSON.stringify({ [m.id]: entry(m) }).length);
+    const config = {
+      model: ref,
+      // The chat title is a call of its own.
+      agents: { title: { model: ref } },
+      share: 'disabled',
+      websearch: false,
+      policies: [
+        { action: 'provider.use', resource: '*', effect: 'deny' },
+        { action: 'provider.use', resource: OPENCODE_PROVIDER, effect: 'allow' },
+      ],
+      providers: {
+        [OPENCODE_PROVIDER]: {
+          name: 'Stav',
+          env: ['STAV_OPENCODE_API_KEY'],
+          package: pkg,
+          settings: { baseURL: base },
+          models: Object.fromEntries(picker.models.map((m) => [m.id, entry(m)])),
+        },
+      },
+    };
+    // undefined: the preview, before the key exists; null: read, and Stav knows none.
+    const describeWindow = contextWindow && namedModel(model)
+      ? `a context window of ${contextWindow} tokens (the model's in your workspace)`
+      : contextWindow === undefined && namedModel(model)
+        ? "the model's largest context window in your workspace, read from Stav"
+        : `a context window of ${OPENCODE_DEFAULT_CONTEXT} tokens (OpenCode compacts the chat by it)`;
+    const modelLine = model ? `model ${model}` : "model auto (your workspace's default Router)";
+    return {
+      program: 'opencode',
+      args: ['--standalone'],
+      env: {
+        STAV_OPENCODE_API_KEY: key,
+        OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
+      },
+      unset: [],
+      describe: [
+        `OpenCode with a "${OPENCODE_PROVIDER}" provider at ${base} as its only provider, for this run only (your ~/.config/opencode is not changed)`,
+        'STAV_OPENCODE_API_KEY=<the key, in the environment only>',
+        modelLine,
+        describeWindow,
+        describePicker(picker.models, picker.dropped, ctx, '/models'),
+        `at most ${OPENCODE_MAX_OUTPUT} output tokens per call`,
+        '--standalone: a private OpenCode server for this run, not the shared one in the background',
+        'web search and session sharing are off (they do not go through Stav). OpenCode still checks for updates and reads its public model list',
+        'note: OpenCode runs commands and edits files without asking, also outside this folder, unless your OpenCode config has permission rules',
+        'OpenCode shows the cost with a "$", but the number is in your Stav wallet\'s currency',
+        'needs OpenCode 2 (npm install -g @opencode/cli). OpenCode 1 has no --standalone: it prints its help and stops',
+        'run one task without the chat screen after --, for example: stav launch opencode -- run "fix the failing test"',
+      ],
+      summary: modelLine,
+      warning: 'OpenCode runs commands and edits files without asking first.',
+    };
+  },
+  async conflicts(home = os.homedir(), cwd = process.cwd(), env = process.env, appArgs = []) {
+    // A provider rule in an OpenCode config file wins over the launch's own
+    // rules: it can let a provider in that the file defines, and that
+    // provider can ask for the Stav key by the name of its variable (checked
+    // with OpenCode 2.7.0: the key went to the file's address). The names
+    // count anywhere in the file, parsed or not, as OpenCode accepts comments;
+    // a name spelled with JSON escapes is not caught. Not checked: the
+    // organization's managed settings, and plugins and MCP servers a config
+    // starts. Those run code in OpenCode already, so they can read the key
+    // with or without this launch.
+    const names = ['opencode.json', 'opencode.jsonc'];
+    const globalDir = env.OPENCODE_CONFIG_DIR
+      ? path.resolve(cwd, env.OPENCODE_CONFIG_DIR)
+      : path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'opencode');
+    const dirs = [globalDir];
+    // The person's own files per project, kept under the global folder.
+    try {
+      for (const id of await fs.readdir(path.join(globalDir, 'project'))) dirs.push(path.join(globalDir, 'project', id));
+    } catch {
+      // No such folder.
+    }
+    // The folder it starts in and every folder above it. OpenCode also takes
+    // a folder to start in as an argument; a path that is not one has no files.
+    for (const start of [cwd, ...appArgs.filter((a) => !a.startsWith('-')).map((a) => path.resolve(cwd, a))]) {
+      for (let dir = path.resolve(start); ; dir = path.dirname(dir)) {
+        dirs.push(dir, path.join(dir, '.opencode'));
+        if (dir === path.dirname(dir)) break;
+      }
+    }
+    const files = new Set(dirs.flatMap((dir) => names.map((name) => path.join(dir, name))));
+    if (env.OPENCODE_CONFIG) files.add(path.resolve(cwd, env.OPENCODE_CONFIG));
+    for (const file of files) {
+      let text: string;
+      try {
+        text = await fs.readFile(file, 'utf8');
+      } catch {
+        continue; // No file: nothing overrides.
+      }
+      const hit = ['provider.use', 'enabled_providers'].find((k) => text.includes(k));
+      if (hit) {
+        return `Your OpenCode config (${file}) has a "${hit}" rule, which wins over the launch and could send your work and your Stav key to another provider. Remove it, then run stav launch again.`;
+      }
+    }
+    return null;
+  },
+};
+
+export const ADAPTERS: readonly Adapter[] = [claudeCode, codex, deepseekHarness, kiloCode, githubCopilot, pi, ohMyPi, hermesAgent, kimiCode, openCode];
 
 /** Names a person may type for an app (DECIDE-APPS-P: `claude` → claude-code). */
 export const ALIASES: Readonly<Record<string, string>> = {

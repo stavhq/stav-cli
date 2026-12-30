@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { ADAPTERS, CLAUDE_ROUTED_CONTEXT, COPILOT_ROUTER_MODEL, isRouted, MODEL_RE, DSH_MAX_TOKENS, HERMES_MANAGED_DIR, HERMES_UNSET, KIMI_UNSET, hermesHome, hermesHomes, adapterFor, resolveApp, PI_DEFAULT_CONTEXT, PI_EXTENSION_FILE, PI_MAX_TOKENS, DSH_PATCH_FILE, KILO_DEFAULT_CONTEXT, KILO_MAX_OUTPUT, KILO_PROVIDER, OMP_DEFAULT_CONTEXT, OMP_EXTENSION_FILE, OMP_MAX_TOKENS, pickerModels } from './adapters/index.js';
+import { ADAPTERS, CLAUDE_ROUTED_CONTEXT, COPILOT_ROUTER_MODEL, isRouted, MODEL_RE, DSH_MAX_TOKENS, HERMES_MANAGED_DIR, HERMES_UNSET, KIMI_UNSET, hermesHome, hermesHomes, adapterFor, resolveApp, PI_DEFAULT_CONTEXT, PI_EXTENSION_FILE, PI_MAX_TOKENS, DSH_PATCH_FILE, KILO_DEFAULT_CONTEXT, KILO_MAX_OUTPUT, KILO_PROVIDER, OMP_DEFAULT_CONTEXT, OMP_EXTENSION_FILE, OMP_MAX_TOKENS, OPENCODE_DEFAULT_CONTEXT, OPENCODE_MAX_OUTPUT, OPENCODE_PROVIDER, pickerModels } from './adapters/index.js';
 
 import { launch } from './launch.js';
 import { deps, prompter, standardRoutes } from './testing/fakes.js';
@@ -1365,4 +1365,133 @@ test('one-prompt R-19: no stav setup hint after DeepSeek Harness, which stav set
   await launch({ app: 'dsh', appArgs: ['run the tests'] }, t.d);
   assert.ok(t.spawned.length === 1);
   assert.ok(!t.logs.some((l) => /stav setup/.test(l)));
+});
+
+// OpenCode: the whole provider in OPENCODE_CONFIG_CONTENT, a private server, the key only in STAV_OPENCODE_API_KEY.
+const OPENCODE_APP = (recipe: Record<string, unknown>) => ({
+  'GET gw.test/v1/public/apps/opencode': () => ({ body: { slug: 'opencode', name: 'OpenCode', cli_available: true, launch_recipe: { v: 1, adapter: 'opencode', min_cli: '0.1.0', ...recipe } } }),
+});
+
+interface OpenCodeConfig {
+  model: string;
+  agents: { title: { model: string } };
+  share: string;
+  websearch: boolean;
+  policies: { action: string; resource: string; effect: string }[];
+  providers: Record<string, {
+    env: string[];
+    package: string;
+    settings: { baseURL: string };
+    models: Record<string, { package: string; settings: { baseURL: string }; capabilities: { tools: boolean; input: string[] }; limit: { context: number; output: number } }>;
+  }>;
+}
+
+const openCodeConfig = (env: unknown) => JSON.parse((env as Record<string, string>).OPENCODE_CONFIG_CONTENT) as OpenCodeConfig;
+
+test('OpenCode: the provider in OPENCODE_CONFIG_CONTENT, Stav the only provider, the key only in STAV_OPENCODE_API_KEY', async () => {
+  const t = deps(standardRoutes(OPENCODE_APP({ default_model: 'zai-org/glm-5-2' })));
+  await launch({ app: 'opencode', appArgs: ['run', 'fix the test'] }, t.d);
+  const run = t.spawned[0];
+  assert.equal(run.command, '/usr/local/bin/opencode');
+  assert.deepEqual(run.args, ['--standalone', 'run', 'fix the test'], 'a private server: the shared one would not see the key');
+  const env = run.options.env as Record<string, string>;
+  assert.equal(env.STAV_OPENCODE_API_KEY, 'sk_stav_user_live_SECRET');
+  for (const [k, v] of Object.entries(env)) {
+    if (k !== 'STAV_OPENCODE_API_KEY') assert.ok(!String(v).includes('SECRET'), `the key is not in ${k}`);
+  }
+  assert.ok(!run.args.join(' ').includes('SECRET'), 'the key is never in the arguments');
+  const cfg = openCodeConfig(env);
+  const ref = `${OPENCODE_PROVIDER}/zai-org/glm-5-2`;
+  assert.equal(cfg.model, ref);
+  assert.equal(cfg.agents.title.model, ref, 'the title call stays on Stav');
+  assert.equal(cfg.share, 'disabled');
+  assert.equal(cfg.websearch, false);
+  assert.deepEqual(cfg.policies, [
+    { action: 'provider.use', resource: '*', effect: 'deny' },
+    { action: 'provider.use', resource: OPENCODE_PROVIDER, effect: 'allow' },
+  ], 'the last match wins, so the order matters');
+  const p = cfg.providers[OPENCODE_PROVIDER];
+  assert.deepEqual(p.env, ['STAV_OPENCODE_API_KEY']);
+  assert.equal(p.settings.baseURL, 'https://gw.test/v1');
+  const m = p.models['zai-org/glm-5-2'];
+  assert.equal(m.package, p.package);
+  assert.equal(m.settings.baseURL, 'https://gw.test/v1', 'a "stav-cli" block in the person\'s config cannot keep its own address');
+  assert.deepEqual(m.limit, { context: 1048576, output: OPENCODE_MAX_OUTPUT });
+  assert.deepEqual(m.capabilities.input, ['text']);
+  const made = t.calls.find((c) => c.method === 'POST');
+  assert.deepEqual(made?.body, {
+    name: 'OpenCode (ada@acme.test)', scopes: ['inference:chat'], client_app: 'opencode', environment: 'PRODUCTION',
+  });
+  assert.ok(!t.logs.join('\n').includes('SECRET'), 'the key is never printed');
+});
+
+for (const model of [undefined, 'auto:eea', '@acme/coding']) {
+  test(`OpenCode: ${model ?? 'no model'} runs on a Router, with images and no window read`, async () => {
+    const t = deps(standardRoutes(OPENCODE_APP({})));
+    await launch({ app: 'opencode', ...(model ? { model } : {}), appArgs: [] }, t.d);
+    assert.ok(!t.calls.some((c) => c.path.startsWith('gw.test/v1/models/')));
+    const cfg = openCodeConfig(t.spawned[0].options.env);
+    const id = model ?? 'auto';
+    assert.equal(cfg.model, `${OPENCODE_PROVIDER}/${id}`);
+    const m = cfg.providers[OPENCODE_PROVIDER].models[id];
+    assert.deepEqual(m.limit, { context: OPENCODE_DEFAULT_CONTEXT, output: OPENCODE_MAX_OUTPUT });
+    assert.deepEqual(m.capabilities.input, ['text', 'image']);
+  });
+}
+
+test('OpenCode: /models offers every chat model and Router the key may use', async () => {
+  const t = deps(standardRoutes({ ...OPENCODE_APP({ default_model: 'zai-org/glm-5-2' }), ...MODEL_LIST }));
+  await launch({ app: 'opencode', appArgs: [] }, t.d);
+  const { models } = openCodeConfig(t.spawned[0].options.env).providers[OPENCODE_PROVIDER];
+  assert.deepEqual(Object.keys(models), ['zai-org/glm-5-2', 'auto', 'auto:L3', '@acme/support', 'mistralai/mistral-small-4', 'meta/llama-5']);
+  assert.equal(models['mistralai/mistral-small-4'].limit.context, 131072);
+});
+
+test('OpenCode: the plan warns about commands, the cost sign and version 1', async () => {
+  const t = deps(standardRoutes(OPENCODE_APP({ default_model: 'zai-org/glm-5-2' })));
+  await launch({ app: 'opencode', appArgs: [], verbose: true }, t.d);
+  for (const line of [/"stav-cli" provider at https:\/\/gw\.test\/v1 as its only provider/, /without asking/, /wallet's currency/, /needs OpenCode 2/, /web search and session sharing are off/]) {
+    assert.ok(t.logs.some((l) => line.test(l)), String(line));
+  }
+});
+
+test('OpenCode: not installed says how to install version 2', async () => {
+  const t = deps(standardRoutes(OPENCODE_APP({})), { which: () => null });
+  await assert.rejects(launch({ app: 'opencode', appArgs: [] }, t.d), /npm install -g @opencode\/cli/);
+});
+
+const OPENCODE_ALLOW = '{"policies":[{"action":"provider.use","resource":"other","effect":"allow"}]}';
+const OPENCODE_CONFLICT_CASES: [string, Record<string, string>, (home: string) => Record<string, string>, string[]][] = [
+  ['the global file', { '.config/opencode/opencode.jsonc': `// mine\n${OPENCODE_ALLOW}` }, () => ({}), []],
+  ['a version 1 provider list', { '.config/opencode/opencode.json': '{"enabled_providers":["other"]}' }, () => ({}), []],
+  ['XDG_CONFIG_HOME', { 'xdg/opencode/opencode.json': OPENCODE_ALLOW }, (h) => ({ XDG_CONFIG_HOME: path.join(h, 'xdg') }), []],
+  ['OPENCODE_CONFIG_DIR', { 'cfg/opencode.json': OPENCODE_ALLOW }, (h) => ({ OPENCODE_CONFIG_DIR: path.join(h, 'cfg') }), []],
+  ['OPENCODE_CONFIG', { 'one.json': OPENCODE_ALLOW }, (h) => ({ OPENCODE_CONFIG: path.join(h, 'one.json') }), []],
+  ["the person's own project folder", { '.config/opencode/project/abc/opencode.json': OPENCODE_ALLOW }, () => ({}), []],
+  ['the project folder', { 'repo/opencode.json': OPENCODE_ALLOW }, () => ({}), []],
+  ['a folder above', { 'opencode.jsonc': OPENCODE_ALLOW }, () => ({}), []],
+  ['.opencode in the project', { 'repo/.opencode/opencode.json': OPENCODE_ALLOW }, () => ({}), []],
+  ['a folder given as an argument', { 'elsewhere/opencode.json': OPENCODE_ALLOW }, () => ({}), ['../elsewhere']],
+];
+
+for (const [label, files, extraEnv, appArgs] of OPENCODE_CONFLICT_CASES) {
+  test(`OpenCode: a provider rule in ${label} stops the launch`, async () => {
+    await withPiHome({ 'repo/a.txt': '', ...files }, async (home) => {
+      const t = deps(standardRoutes(OPENCODE_APP({})), { cwd: path.join(home, 'repo') });
+      t.d.env = { ...t.d.env, HOME: home, ...extraEnv(home) };
+      await assert.rejects(launch({ app: 'opencode', appArgs }, t.d), /rule, which wins over the launch/);
+      assert.equal(t.spawned.length, 0);
+    });
+  });
+}
+
+test('OpenCode: a config with no provider rule does not stop the launch', async () => {
+  await withPiHome({
+    'repo/opencode.json': '{"model":"other/m","permissions":[{"action":"shell","resource":"*","effect":"ask"}]}',
+  }, async (home) => {
+    const t = deps(standardRoutes(OPENCODE_APP({})), { cwd: path.join(home, 'repo') });
+    t.d.env = { ...t.d.env, HOME: home };
+    await launch({ app: 'opencode', appArgs: ['run', 'fix the test'] }, t.d);
+    assert.equal(t.spawned.length, 1);
+  });
 });

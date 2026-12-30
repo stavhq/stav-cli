@@ -65,6 +65,7 @@ export const INSTALL_PACKAGE: Readonly<Record<string, string>> = {
   copilot: '@github/copilot',
   pi: '@earendil-works/pi-coding-agent',
   kimi: '@moonshot-ai/kimi-code',
+  opencode: '@opencode/cli',
 };
 
 export const INSTALL_HINT: Readonly<Record<string, string>> = {

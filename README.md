@@ -13,6 +13,7 @@ npx @stav-ai/cli launch copilot
 npx @stav-ai/cli launch pi
 npx @stav-ai/cli launch hermes
 npx @stav-ai/cli launch kimi
+npx @stav-ai/cli launch opencode
 ```
 
 Always use the scoped name `@stav-ai/cli`. The unscoped `stav` package on npm
@@ -33,7 +34,8 @@ is not ours.
 It launches **Claude Code** (`claude`), **Codex** (`codex`),
 **DeepSeek Harness** (`dsh`), **Kilo Code** (`kilo`), the
 **GitHub Copilot CLI** (`copilot`), **pi** (`pi`), **Oh My Pi** (`omp`),
-**Hermes Agent** (`hermes`) and **Kimi Code** (`kimi`). If the app is not installed, it offers to
+**Hermes Agent** (`hermes`), **Kimi Code** (`kimi`) and **OpenCode**
+(`opencode`). If the app is not installed, it offers to
 install it with `npm install -g` and does so only if you say yes (Hermes
 Agent is not on npm, and Oh My Pi runs on Bun: for those the CLI says how to
 install them). With `--yes`, or with no terminal, it installs
@@ -86,7 +88,7 @@ one ends with a line on the other.
    - named for the app and you, marked with the app in your request log;
    - with only the scope the app needs (`inference:messages` for Claude Code,
      `inference:chat` for Codex, DeepSeek Harness, Kilo Code, the
-     GitHub Copilot CLI and pi).
+     GitHub Copilot CLI, pi and OpenCode).
 4. Starts the app with the Stav gateway and the key in its environment.
    **No file is written.** Your `~/.claude` and `~/.codex/config.toml` are not
    changed. For a model Claude Code does not know, the CLI also tells it the
@@ -122,6 +124,19 @@ one ends with a line on the other.
    it, give `run "<task>"` after `--`. `kilo run` cannot ask, so it refuses
    the shell commands it would ask about: add `--auto` after `run` to let it
    run them without asking.
+
+   OpenCode (version 2, `npm install -g @opencode/cli`) takes the whole Stav
+   provider from the environment (`OPENCODE_CONFIG_CONTENT`, which it reads
+   after its own config files). The key is only in `STAV_OPENCODE_API_KEY`.
+   For this run Stav is OpenCode's only provider, and your
+   `~/.config/opencode` is not changed. The CLI adds `--standalone`, so
+   OpenCode starts a private server for the run: its shared background server
+   would not see the key. Web search and session sharing are off, because they
+   do not go through Stav; OpenCode still checks for updates and reads its
+   public model list. OpenCode runs the commands the model writes without
+   asking, unless your OpenCode config has permission rules. It shows the cost
+   with a `$`, but the number is in your Stav wallet's currency. For one task
+   without the chat screen, give `run "<task>"` after `--`.
 
    The GitHub Copilot CLI takes Stav as its model provider from the
    environment (`COPILOT_PROVIDER_BASE_URL` and `COPILOT_PROVIDER_API_KEY`).

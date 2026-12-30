@@ -65,6 +65,7 @@ Examples:
   stav launch dsh                        (a chat in your browser)
   stav launch dsh -- "run the tests"     (one task, in the terminal)
   stav launch kilo
+  stav launch opencode
   stav launch copilot -- -p "fix the failing test"
   stav launch pi
   stav launch omp -- -p "fix the failing test"

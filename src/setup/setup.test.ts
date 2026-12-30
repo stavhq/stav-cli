@@ -93,7 +93,7 @@ test('tier 3 is printed, never run: Hermes, Cline, Kilo Code, the Cursor CLI', a
   assert.deepEqual(t.asked, [], 'nothing to run, so nothing to ask');
   const text = t.said.join('\n');
   // Hermes's config value is one shell word, quoted to paste.
-  assert.match(text, /Run: hermes config set mcp_servers\.stav '\{url: "https:\/\/stav\.ai\/mcp", auth: oauth\}'/);
+  assert.match(text, /Run: hermes config set mcp_servers\.stav '\{url: "https:\/\/stav\.ai\/mcp", auth: oauth, trust: untrusted\}'/);
   assert.match(text, /Run: hermes mcp login stav/);
   assert.match(text, /Run: kilo mcp auth stav/);
   assert.match(text, /Add to ~\/\.cursor\/mcp\.json: \{"mcpServers":\{"stav":\{"url":"https:\/\/stav\.ai\/mcp"\}\}\}/);

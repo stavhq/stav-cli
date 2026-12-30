@@ -1,5 +1,5 @@
 {
-  "_comment": "The agents that `stav setup` and the setup page know, with only what was run and proven on agent-lab (P0 and P1, 2026-12-08): no install or sign-in command wrote a file in the working folder, and an empty list means nothing was proven. The tier-3 skills command is `npx_skills` with `<agent>` replaced by the row's `npx_skills_agent`. `clicks` is the click path of an agent that is GUI only (`program` null); `config_edit` is a file and the entry to add where the agent has no command for it; `restart` says what makes the agent see the plugin: `reload` (a reload command or in-session reload), `new_session` or `restart`, and null where no run proved it yet (P6 walks it; the GUI rows take it from the docs page, as their notes say); `listed` false keeps a row off every public surface. The plugin folder must not hold an Agent Plugins 1.0 plugin.json: with its $schema, Codex, Copilot and omp drop the MCP server (P1). Three byte-identical copies (R-16, AC-15): stav-cli/src/setup/ and the agent-setup pair in heimdall-customer-portal (canonical) and heimdall-website; change all three in one commit.",
+  "_comment": "The agents that `stav setup` and the setup page know, with only what was run and proven on agent-lab (P0 and P1, 2026-12-08): no install or sign-in command wrote a file in the working folder, and an empty list means nothing was proven. The tier-3 skills command is `npx_skills` with `<agent>` replaced by the row's `npx_skills_agent`. `clicks` is the click path of an agent that is GUI only (`program` null); `config_edit` is a file and the entry to add where the agent has no command for it; `restart` says what makes the agent see the plugin: `reload` (a reload command or in-session reload), `new_session` or `restart`, and null where no run proved it yet (P6 walks it; the GUI rows take it from the docs page, as their notes say); `listed` false keeps a row off every public surface. The plugin folder holds an Agent Plugins 1.0 plugin.json (since 2026-12-10), so its mcp.json must be in Agent Plugins format ($schema, type streamable-http): with a Claude-format mcp.json beside that file, Codex, Copilot and omp drop the MCP server (P1; agent-directories copilot-agent-lab.md). Three byte-identical copies (R-16, AC-15): stav-cli/src/setup/ and the agent-setup pair in heimdall-customer-portal (canonical) and heimdall-website; change all three in one commit.",
   "version": 2,
   "verified": "2026-12-08",
   "npx_skills": [
@@ -128,7 +128,7 @@
         "`codex mcp login stav` waits for the browser callback on 127.0.0.1 and stops after 5 minutes. No flag makes this longer; `--no-browser` prints the URL and takes the pasted redirect URL.",
         "The update command rewrote the plugin cache; no version change was seen in this check.",
         "By Codex's docs, a new session loads the plugin's skills (not run).",
-        "Adding an Agent Plugins 1.0 plugins/stav/plugin.json (with $schema) makes this agent drop the plugin's MCP server; the skills still load (P1, agent-lab).",
+        "The plugin has an Agent Plugins 1.0 plugin.json, so its mcp.json must stay in Agent Plugins format: with a Claude-format mcp.json this agent drops the plugin's MCP server and keeps the skills (P1; checked again 2026-12-10, agent-lab).",
         "`npx plugins add` also installs it for Codex: it registers our own marketplace in ~/.codex/config.toml, not OpenAI's curated list (P1, from a local copy)."
       ],
       "clicks": null,
@@ -197,7 +197,7 @@
         "There is no `copilot mcp login`. The MCP sign-in is in a session only (/mcp).",
         "`copilot plugin marketplace remove` needs `--force` while the plugin is installed.",
         "The update commands ran when the plugin was already up to date.",
-        "Adding an Agent Plugins 1.0 plugins/stav/plugin.json (with $schema) makes this agent drop the plugin's MCP server; the skills still load (P1, agent-lab).",
+        "The plugin has an Agent Plugins 1.0 plugin.json, so its mcp.json must stay in Agent Plugins format: with a Claude-format mcp.json this agent drops the plugin's MCP server and keeps the skills (P1; checked again 2026-12-10, agent-lab).",
         "`npx plugins add stavhq/customer-skills --target github-copilot` also installs the plugin with its MCP server (P1, from a local copy).",
         "P6 walk (2026-12-08, Copilot 1.0.122): `/mcp auth stav` signs in within the same session and the tools answer at once; a bare `/mcp` opens a list whose Enter starts the add-server wizard."
       ],
@@ -341,7 +341,7 @@
         "That omp has no shell MCP command is from its docs; the full `omp --help` was not kept.",
         "`npx skills` has no omp name. `-a pi` writes ~/.agents/skills, and `omp skill list` then showed all 5.",
         "`omp plugin marketplace update customer-skills` ran; `omp plugin upgrade` ran with `--dry-run` only.",
-        "Adding an Agent Plugins 1.0 plugins/stav/plugin.json (with $schema) makes this agent drop the plugin's MCP server; the skills still load (P1, agent-lab).",
+        "The plugin has an Agent Plugins 1.0 plugin.json, so its mcp.json must stay in Agent Plugins format: with a Claude-format mcp.json this agent drops the plugin's MCP server and keeps the skills (P1; checked again 2026-12-10, agent-lab).",
         "P6 walk (2026-12-08, omp 19.4.9): the plugin's server is named stav:stav and exists only after `/reload-plugins`; `/mcp reauth stav` answers \"Server \\\"stav\\\" not found\". The sign-in callback is localhost:3000."
       ],
       "clicks": null,
@@ -370,7 +370,7 @@
           "config",
           "set",
           "mcp_servers.stav",
-          "{url: \"https://stav.ai/mcp\", auth: oauth}"
+          "{url: \"https://stav.ai/mcp\", auth: oauth, trust: untrusted}"
         ]
       ],
       "mcp_sign_in": [
@@ -393,9 +393,9 @@
         "~/.hermes/mcp-tokens/"
       ],
       "notes": [
-        "No plugin route (DECIDE-OPS-T): Hermes needs an Agent Plugins 1.0 plugin.json with $schema, and that file makes Codex, Copilot and omp drop the MCP server. Without it, `hermes plugins install` copies the folder with a warning, and `hermes plugins enable stav` fails with \"No plugin named 'stav'\"; remove it with `hermes plugins remove stav`.",
+        "No plugin route yet. Since 2026-12-10 the plugin has an Agent Plugins 1.0 plugin.json, and on agent-lab `hermes plugins install` and `hermes plugins enable stav` load it with 5 skills and the MCP server, but no sign-in walk has proved that route, so this row stays tier 3 (agent-directories copilot-agent-lab.md).",
         "Skills: `npx_skills` with agent `hermes-agent` (not `hermes`, which the skills CLI refuses) copies the 5 skills to ~/.hermes/skills; `hermes skills list --source local` then shows 5. Hermes's install scan does not run on this route.",
-        "MCP: `hermes config set mcp_servers.stav '{url: \"https://stav.ai/mcp\", auth: oauth}'` gives exactly one server in `hermes mcp list`. Then `hermes mcp login stav`. `hermes mcp add stav --url https://stav.ai/mcp --auth oauth` signs in at once and saves nothing without a terminal.",
+        "MCP: `hermes config set mcp_servers.stav '{url: \"https://stav.ai/mcp\", auth: oauth, trust: untrusted}'` gives exactly one server in `hermes mcp list`. `trust: untrusted` makes Hermes ask the person before each Stav tool call; the Hermes plugin-catalog review asked for it. Then `hermes mcp login stav`. `hermes mcp add stav --url https://stav.ai/mcp --auth oauth` signs in at once and saves nothing without a terminal.",
         "The sign-in callback is 127.0.0.1:27890. `--flow device` is another way to sign in.",
         "The Hermes provider plugin (`hermes plugins install stavhq/hermes-provider-stav#stav`) adds Stav as a model provider and ships the skills; it is a separate route, not this row.",
         "P6 walk (2026-12-08): under `stav launch hermes` the config and the sign-in token go to the launch's own HERMES_HOME (~/.stav/hermes/<id>), so `hermes mcp login stav` in another terminal signs in a different home. Hermes ran the server and skills commands without asking, and ran the sign-in inside its own tool, which hid the URL."
@@ -434,8 +434,8 @@
       "notes": [
         "Kimi has no shell plugin or MCP command (`kimi plugin|mcp|skills --help` print the top-level help). The install is in a session (`/plugins install`), or through its local server (`kimi web`, POST /api/v1/plugins).",
         "Kimi reads no marketplace.json, and reads a GitHub source only at the repository root: it downloads the latest release tag (codeload tarball) and reads .kimi-plugin/plugin.json there, whose skills is ./plugins/stav/skills. A /tree/main/plugins/stav URL is read as the ref `main/plugins/stav` (before the root manifest was published it failed with \"No manifest\").",
-        "The MCP server comes from the Kimi manifest's mcpServers entry (http, auth oauth) and shows as plugin-stav:stav.",
-        "Proven from GitHub (2026-12-08, build 1.0.28, agents/kimi-gh): `https://github.com/stavhq/customer-skills` installs the latest release tag (v1.0.28): state ok, 5 skills, 1 MCP server (auth-status oauth-required). A /tree/main/plugins/stav URL now also installs, but Kimi saves the ref `main/plugins/stav` as a branch, so use the repository URL. P1c also proved a local copy of the root and of plugins/stav; a second install of the same id updates it in place.",
+        "The MCP server comes from the Kimi manifest's mcpServers entry (http, no auth field: Claude's plugin directory refuses an MCP list that names OAuth, and Kimi finds the sign-in from the server's 401, oauth-required, proven 2026-12-10) and shows as plugin-stav:stav.",
+        "Proven from GitHub (2026-12-08, build 1.0.28, agents/kimi-gh): `https://github.com/stavhq/customer-skills` installs the latest release tag (v1.0.28): state ok, 5 skills, 1 MCP server (auth-status oauth-required). Since 2026-12-10 the plugin folder has no Kimi manifest (Claude's plugin directory blocks it there), so a /tree/main/plugins/stav URL fails with \"No manifest\": use the repository URL. Re-proven 2026-12-10 on v1.0.39: state ok, 4 skills, 1 MCP server, auth-status oauth-required with verify=true (not-applicable without the network check). P1c also proved a local copy of the root and of plugins/stav; a second install of the same id updates it in place.",
         "`npx plugins add --target kimi` installs plugins/stav, rewrites the Kimi manifest and drops `auth: oauth`; do not use it for Kimi.",
         "P6 walk (2026-12-08, Kimi 2.9.1): the plugin's server is named plugin-stav:stav, so the sign-in is `/mcp-config login plugin-stav:stav`; `/mcp-config login stav` makes the model call the server's authenticate tool instead. Kimi does not run the in-session commands itself: the person types them."
       ],

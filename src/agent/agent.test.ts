@@ -1242,22 +1242,23 @@ test('screen: the terminal is given back when the view ends with an error, in th
 });
 
 test('screen: a resize draws again at the new size', async (t) => {
+  // '#': the page's address holds random letters, and "stop" holds "top".
   const { s, term, relay, run } = await screened(t, async (v, got) => {
     await until(() => kinds(got).includes('screen_on'));
-    v.send(screenFrame({ snap: true, cols: 30, rows: 20, runs: [{ y: 0, x: 0, w: 1, t: ['t', 'o', 'p'] }, { y: 19, x: 0, w: 1, t: ['e', 'n', 'd'] }], cur: { x: 0, y: 0, v: false } }));
-    await until(() => s.screen.text.includes('top'));
+    v.send(screenFrame({ snap: true, cols: 30, rows: 20, runs: [{ y: 0, x: 0, w: 1, t: ['#', 't', 'o', 'p'] }, { y: 19, x: 0, w: 1, t: ['#', 'e', 'n', 'd'] }], cur: { x: 0, y: 0, v: false } }));
+    await until(() => s.screen.text.includes('#top'));
     term.rows = 30;
     for (const fn of term.resizes) fn();
-    await until(() => s.screen.text.includes('end'));
+    await until(() => s.screen.text.includes('#end'));
     v.send({ t: 'bye', code: 'time' });
   });
   await term.press('\t');
   assert.equal(await run, 0);
   assert.deepEqual(relay.errors, []);
-  const first = s.screen.text.indexOf('top');
-  assert.ok(first < s.screen.text.indexOf('end'), 'cropped to 10 rows first');
+  const first = s.screen.text.indexOf('#top');
+  assert.ok(first < s.screen.text.indexOf('#end'), 'cropped to 10 rows first');
   // At 30 rows, row 19 of the grid is terminal row 21.
-  assert.ok(s.screen.text.includes(`${ESC}[21;1H${ESC}[0mend`));
+  assert.ok(s.screen.text.includes(`${ESC}[21;1H${ESC}[0m#end`));
 });
 
 test('list and the choice of an agent: those that wait for you come first, in our own words', async (t) => {
